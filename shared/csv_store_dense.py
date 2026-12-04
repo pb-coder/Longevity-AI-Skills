@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from .csv_store_common import _date_str, _parse_value, _read_csv_rows, _write_csv
+from .csv_store_common import (
+    _date_str, _decode_header_records, _parse_value, _read_csv_rows, _write_csv,
+)
 from .person_paths import health_metrics_csv, workout_sessions_csv
 
 __all__ = [
@@ -170,38 +172,10 @@ def read_health_metrics(person: str) -> list[dict]:
     expected_headers = HEALTH_METRICS_HEADERS
     path = health_metrics_csv(person)
     header, rows = _read_csv_rows(path)
-    if not header:
-        return []
-    # Build {field_name: on_disk_column_index | None} using the field
-    # ↔ header position alignment in the schema constants. Skip index 0
-    # (Date) and the trailing Notes column.
-    field_to_disk_idx: dict[str, int | None] = {}
-    for schema_idx, fname in enumerate(fields, start=1):
-        header_name = expected_headers[schema_idx]
-        try:
-            field_to_disk_idx[fname] = header.index(header_name)
-        except ValueError:
-            field_to_disk_idx[fname] = None
-    # Locate Notes on disk by name (falls back to last column).
-    try:
-        notes_disk_idx = header.index("Notes")
-    except ValueError:
-        notes_disk_idx = len(header) - 1
-    out: list[dict] = []
-    for row in rows:
-        d = _date_str(row[0]) if row else None
-        if d is None:
-            continue
-        rec: dict = {"date": d}
-        for fname, disk_idx in field_to_disk_idx.items():
-            if disk_idx is None or disk_idx >= len(row):
-                rec[fname] = None
-            else:
-                rec[fname] = _parse_value(row[disk_idx])
-        notes = row[notes_disk_idx] if notes_disk_idx < len(row) else None
-        rec["notes"] = notes if notes else None
-        out.append(rec)
-    return out
+    return _decode_header_records(
+        header, rows, fields, expected_headers,
+        first_header_match=True, fallback_notes_to_last=True,
+    )
 
 
 def read_body_composition(person: str, field: str = "waist_cm") -> list[dict]:
@@ -366,31 +340,10 @@ def read_workout_sessions(person: str) -> list[dict]:
     expected_headers = WORKOUT_SESSIONS_HEADERS
     path = workout_sessions_csv(person)
     header, rows = _read_csv_rows(path)
-    if not header:
-        return []
-    # Build {field_name: on_disk_column_index | None} using the field
-    # ↔ header position alignment in the schema constants. Skip index 0
-    # (Date).
-    field_to_disk_idx: dict[str, int | None] = {}
-    for schema_idx, fname in enumerate(fields, start=1):
-        header_name = expected_headers[schema_idx]
-        try:
-            field_to_disk_idx[fname] = header.index(header_name)
-        except ValueError:
-            field_to_disk_idx[fname] = None
-    out: list[dict] = []
-    for row in rows:
-        d = _date_str(row[0]) if row else None
-        if d is None:
-            continue
-        rec: dict = {"date": d}
-        for fname, disk_idx in field_to_disk_idx.items():
-            if disk_idx is None or disk_idx >= len(row):
-                rec[fname] = None
-            else:
-                rec[fname] = _parse_value(row[disk_idx])
-        out.append(rec)
-    return out
+    return _decode_header_records(
+        header, rows, fields, expected_headers,
+        first_header_match=True, include_notes=False,
+    )
 
 
 def upsert_workout_sessions(person: str, entries: Iterable[dict]) -> list[str]:

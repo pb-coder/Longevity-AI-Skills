@@ -56,17 +56,43 @@ def _read_periodic_records(path: Path,
                            string_fields: set[str] | None = None,
                            field_parsers: dict[str, Callable] | None = None,
                            include_notes: bool = True) -> list[dict]:
-    string_fields = string_fields or set()
-    field_parsers = field_parsers or {}
     header, rows = _read_csv_rows(path)
+    return _decode_header_records(
+        header, rows, fields, headers, string_fields=string_fields,
+        field_parsers=field_parsers, include_notes=include_notes,
+    )
+
+
+def _decode_header_records(header: list[str], rows: list[list[str]],
+                           fields: list[str], headers: list[str], *,
+                           first_header_match: bool = False,
+                           fallback_notes_to_last: bool = False,
+                           string_fields: set[str] | None = None,
+                           field_parsers: dict[str, Callable] | None = None,
+                           include_notes: bool = True) -> list[dict]:
+    """Decode named columns while preserving each store's legacy policies.
+
+    Dates remain positional. Dense stores choose the first duplicate header;
+    periodic stores choose the last. Health notes alone fall back to the
+    last header position when the Notes header is absent.
+    """
     if not header:
         return []
-    index_by_header = {name: idx for idx, name in enumerate(header)}
+    string_fields = string_fields or set()
+    field_parsers = field_parsers or {}
+    index_by_header: dict[str, int] = {}
+    for idx, name in enumerate(header):
+        if first_header_match:
+            index_by_header.setdefault(name, idx)
+        else:
+            index_by_header[name] = idx
     field_to_idx: dict[str, int | None] = {}
     for schema_idx, key in enumerate(fields, start=1):
         header_name = headers[schema_idx]
         field_to_idx[key] = index_by_header.get(header_name)
     notes_idx = index_by_header.get(headers[-1]) if include_notes else None
+    if include_notes and notes_idx is None and fallback_notes_to_last:
+        notes_idx = len(header) - 1
     out: list[dict] = []
     for row in rows:
         d = _date_str(row[0]) if row else None

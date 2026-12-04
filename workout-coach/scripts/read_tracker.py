@@ -398,6 +398,39 @@ def main() -> int:
     data_source = profile.get("source") or DEFAULT_DATA_SOURCE
     capabilities = SOURCE_CAPABILITIES.get(data_source, SOURCE_CAPABILITIES[DEFAULT_DATA_SOURCE])
 
+    # Full and coach snapshots retain the existing complete computation. For
+    # explicit fields, skip unrelated analytics groups. Some related metrics
+    # still share a group where calculators use common or mutable inputs:
+    # next_dose annotates e1RM and the block, and sessions carry TRIMP labels.
+    selected = set(args.field)
+
+    def wanted(*fields: str) -> bool:
+        return not args.field or bool(selected.intersection(fields))
+
+    want_score = (not args.field and not args.for_coach) or "longevity_score" in selected
+    need_gate = weekly is None and wanted("session_recommendation", "next_dose", "muscle_floors")
+    need_nutrition = wanted("nutrition_phase", "bodyweight_trend", "bodyweight_trend_kg_per_week") or need_gate or want_score
+    # e1RM, block and next dose remain one group: next dose annotates e1RM
+    # with owed increases and withdraws those exercises' block stall signals.
+    need_strength = (wanted("estimated_1rm", "next_dose", "block") or need_gate
+                     or want_score or (weekly is None and need_nutrition))
+    need_rotation = wanted("rotation_candidates")
+    need_adherence = (need_strength or wanted("adherence")
+                      or (weekly is None and need_rotation))
+    need_plans = (need_adherence or wanted("last_session_type", "last_session_type_reason"))
+    need_catalog = need_strength or need_adherence or need_rotation or wanted("progression_summary")
+    need_db = need_catalog or need_plans or wanted(
+        "weekly_volume_per_muscle", "stale_exercises", "unknown_exercises", "hr_at_volume_divergence",
+    )
+    need_sessions = wanted(
+        "monthly_sessions", "training_load", "training_load_by_modality", "acwr",
+        "cardio_hr_zones_28d", "auto_deload_candidates", "hr_at_volume_divergence",
+    ) or need_gate or want_score
+    need_body_comp = wanted(
+        "health_metrics_weekly", "waist_latest", "waist_trend_cm_per_4w",
+        "body_fat_latest", "body_fat_trend_pct_per_4w", "lean_mass_latest", "lean_mass_trend_kg_per_4w",
+    )
+
     # Every dataset lives in a CSV under <person>/data/. The lib readers
     # below all take the person string and resolve the matching file.
     health_all = _clip_series(read_health_metrics(person), today_d)
@@ -412,11 +445,11 @@ def main() -> int:
     swim_workouts_all = _clip_series(read_swim_workouts(person), today_d)
     swim_laps_all = _clip_series(read_swim_laps(person), today_d)
     sleep_nights_all = _clip_series(read_sleep_nights(person), today_d)
+    receipts = read_health_import_receipts(person) if weekly is not None else []
     week_coverage = observation_coverage(
         today_d, health_all, sleep_nights_all, workout_sessions_all,
-        (row for row in rows if _is_working_set(row)), capabilities,
-        read_health_import_receipts(person),
-    ) if weekly is not None else None
+        (row for row in rows if _is_working_set(row)), capabilities, receipts,
+    ) if weekly is not None and wanted("observation_coverage") else None
     # Phases are keyed by ``start_date``; one that opens after ``today_d``
     # has not happened yet from this run's point of view. ``end_date`` needs
     # the same horizon and is the reason this reader is not a plain
@@ -444,7 +477,7 @@ def main() -> int:
 
     # Parse the exercises database once; it's read-only for this run.
     db_path = Path(__file__).resolve().parents[2] / "shared" / "exercises-database.md"
-    db = load_exercises_db(db_path)
+    db = load_exercises_db(db_path) if need_db else {}
 
     # ``catalog`` carries movement-pattern identity (the ## MUSCLE heading
     # plus ### Subsection), which ``db`` structurally cannot: it resolves
@@ -454,14 +487,16 @@ def main() -> int:
     # does not bear on a dumbbell) and the rep ceiling behind the stall
     # count; ``next_dose`` reads it for compound vs isolation and the
     # load increment.
-    catalog = load_pattern_catalog(db)
+    catalog = load_pattern_catalog(db) if need_catalog else {}
 
     unknown_set: set[str] = set()
-    weekly_volume = weekly_volume_per_muscle(rows, db, today_d, 28, unknown_set)
-    e1rm = estimated_1rm(rows, deloads,
-                         include_history=args.include_1rm_history,
-                         catalog=catalog)
-    stale_full = stale_exercises(rows, db, today_d, STALE_EXERCISE_DAYS)
+    weekly_volume = (weekly_volume_per_muscle(rows, db, today_d, 28, unknown_set)
+                     if wanted("weekly_volume_per_muscle") or need_gate else None)
+    e1rm = (estimated_1rm(rows, deloads,
+                          include_history=args.include_1rm_history, catalog=catalog)
+            if need_strength or need_rotation else {})
+    stale_full = (stale_exercises(rows, db, today_d, STALE_EXERCISE_DAYS)
+                  if wanted("stale_exercises") else [])
     # Cap stale_exercises to 5 — beyond that the coach rarely uses them in
     # plan generation. WHICH five is the whole value of the field: a plain
     # prefix of the lapsed list is a retirement pile at one end and a
@@ -473,128 +508,126 @@ def main() -> int:
     # match an entry in the database — not just the 28-day volume window.
     # Catches typos/rename drift (e.g. "Deadhang" vs "Dead Hang") that would
     # otherwise silently under-count volume and dodge rotation decisions.
-    for r in rows:
-        if not _is_working_set(r):
-            continue
-        if r["exercise"].lower() not in db:
-            unknown_set.add(r["exercise"])
+    if wanted("unknown_exercises"):
+        for r in rows:
+            if not _is_working_set(r):
+                continue
+            if r["exercise"].lower() not in db:
+                unknown_set.add(r["exercise"])
 
-    # Reconcile published and historical prescriptions with logged work.
+    # Reconcile plans only for fields that consume them. Keep the priority
+    # warning independent of projection, as it is part of the CLI contract.
     priority_tiers, priority_unknown = muscle_priority_tiers(profile)
-    plans_parsed = load_plans(person, today_d, limit=8, db=db, revisions=revisions)
-    adherence = build_adherence(person, rows, db, today_d, catalog,
-                                priority_tiers=priority_tiers, plans=plans_parsed)
+    plans_parsed = (load_plans(person, today_d, limit=8, db=db, revisions=revisions)
+                    if need_plans else [])
+    adherence = (build_adherence(person, rows, db, today_d, catalog,
+                                 priority_tiers=priority_tiers, plans=plans_parsed)
+                 if need_adherence else None)
     fit = None
-    retired = retired_movements(person)
-    block_adherence = adherence
     if weekly is not None:
         try:
+            # Profile validity has always been checked for any weekly read.
+            # Resolve full row history only when exercise_fit is returned.
             fit = exercise_fit_summary(
                 person, weekly["week_start"], weekly["week_end"],
-                history=(row for row in rows if _is_working_set(row)),
+                history=(row for row in rows if _is_working_set(row))
+                if wanted("exercise_fit") else None,
                 as_of=today_d,
             )
         except ValueError as exc:
             print(f"read_tracker: error: {exc}", file=sys.stderr)
             return 2
-        # Scope-specific exclusions are enforced at publication, where the
-        # planned date and equipment are available.
-        retired |= {
-            rule["exercise"].casefold() for rule in fit["restrictions"]
-            if rule.get("location") is None and not any(rule.get(key) for key in (
-                "location_scoped", "variant", "start_date", "end_date",
-            ))
-        }
-        rotation_excluded = retired
-        block_adherence = {**(adherence or {}), "benched": sorted(retired)}
-    else:
-        rotation_excluded = retired | unavailable_movements(person)
-        retired = rotation_excluded
-        rotation_excluded = rotation_excluded | {
-            b["exercise"] for b in (adherence or {}).get("benched") or []
-        }
 
-    block = block_payload(
+    retired = set()
+    rotation_excluded = set()
+    block_adherence = adherence
+    if need_strength or need_rotation:
+        retired = retired_movements(person)
+        if weekly is not None:
+            # Scoped exclusions are checked later with session context.
+            retired |= {
+                rule["exercise"].casefold() for rule in fit["restrictions"]
+                if rule.get("location") is None and not any(rule.get(key) for key in (
+                    "location_scoped", "variant", "start_date", "end_date",
+                ))
+            }
+            rotation_excluded = retired
+            block_adherence = {**(adherence or {}), "benched": sorted(retired)}
+        else:
+            rotation_excluded = retired | unavailable_movements(person)
+            retired = rotation_excluded
+            rotation_excluded = rotation_excluded | {
+                item["exercise"] for item in (adherence or {}).get("benched") or []
+            }
+
+    block = (block_payload(
         person, rows, db, catalog, today_d, deloads,
         adherence=block_adherence, e1rm=e1rm, plans=plans_parsed,
         block_as_of=today_d if weekly is not None else None,
         weekly_revisions=revisions if weekly is not None else None,
-    )
-    # Starting loads for movements with no history. Until this existed the
-    # payload named only the ~46 exercises already logged, and the active
-    # load rule is "copy last session's load forward" — so there was no
-    # legal way to write a weight for anything else and rotation could not
-    # actually be prescribed.
-    #
-    # Benched and retired movements are excluded: the payload used to name
-    # `Leg Curl (Lying)` under `adherence.benched` ("must not
-    # re-prescribe") and offer it here with a derived load in the same
-    # breath. The tiers go in so the 56-day pattern gate cannot hide the
-    # emphasis categories the weekly spec forces the coach to add — they
-    # sit at zero precisely because they are the gap.
-    rot_candidates = rotation_candidates(
+    ) if need_strength else None)
+    rot_candidates = (rotation_candidates(
         rows, db, catalog, e1rm, today_d,
-        exclude=rotation_excluded,
-        priority_tiers=priority_tiers)
+        exclude=rotation_excluded, priority_tiers=priority_tiers)
+        if need_rotation else None)
 
-    # ---- The next load of every lift, in two passes around the gate. ----
-    # The load step of each lift is learned from a longer stretch of the log
-    # than the analytics window, so a lift that steps once a month still
-    # shows its jumps.
-    jump_rows = rows if args.months >= INCREMENT_HISTORY_MONTHS else _clip_series(increment_rows, today_d)
+    next_dose = None
+    if need_strength:
+        # The neutral next dose updates both the e1RM owed flags and the
+        # block stall signals. A dated gate may subsequently replace its dose.
+        jump_rows = rows if args.months >= INCREMENT_HISTORY_MONTHS else _clip_series(increment_rows, today_d)
 
-    def _next_dose(load_policy: dict) -> dict:
-        return build_next_dose(
-            rows, catalog, plans_parsed, block, load_policy, today_d,
-            deload_dates=deloads, jump_rows=jump_rows, retired=retired)
+        def _next_dose(load_policy: dict) -> dict:
+            return build_next_dose(
+                rows, catalog, plans_parsed, block, load_policy, today_d,
+                deload_dates=deloads, jump_rows=jump_rows, retired=retired)
 
-    # Pass one runs under a neutral policy because it answers a question the
-    # gate asks and the policy cannot change: which lifts have EARNED a bump
-    # (every set at the top of the range). A lift that is owed weight is
-    # waiting for it, not stuck, so it must not count as stalled in the
-    # gate's reactive-deload trigger or the nutrition stop signal
-    # (`health_session_rec._genuinely_stalled_lifts` skips ``weight_owed``).
-    next_dose = _next_dose({"policy": "progress"})
-    owed = {e["exercise"].strip().lower() for e in next_dose["exercises"]
-            if e["action"] == "add_load"}
-    for lift, entry in e1rm.items():
-        if lift.strip().lower() in owed:
-            entry["weight_owed"] = True
-    # The block was built before this was known (next_dose reads the block's
-    # rep ranges), so withdraw the stall count it stamped on owed lifts: an
-    # owed lift is bumped, and must not qualify for `stall_3_sessions`.
-    withhold_owed_stalls(block, owed)
+        next_dose = _next_dose({"policy": "progress"})
+        owed = {entry["exercise"].strip().lower() for entry in next_dose["exercises"]
+                if entry["action"] == "add_load"}
+        for lift, entry in e1rm.items():
+            if lift.strip().lower() in owed:
+                entry["weight_owed"] = True
+        withhold_owed_stalls(block, owed)
 
     # ---- Derived metrics ----
     monthly_sessions = build_monthly_sessions(
         rows, session_summaries,
         session_totals=session_totals,
         apple_sessions=workout_sessions_all,
-    )
-    max_hr = estimate_max_hr(workout_sessions_all, today_d, profile=profile)
+    ) if need_sessions else []
+    max_hr = (estimate_max_hr(workout_sessions_all, today_d, profile=profile)
+              if need_sessions or wanted("estimated_max_hr", "swim_summary") else None)
     age_years = _age_from_birthday(profile.get("birthday"), today_d)
-    rest_hr = _mean_or_none(_values_in_window(health_all, "resting_hr", today_d, 28))
+    rest_hr = (_mean_or_none(_values_in_window(health_all, "resting_hr", today_d, 28))
+               if need_sessions or wanted("estimated_rest_hr") else None)
     if rest_hr is None and capabilities.get("resting_hr_daily") is False:
         # Typical adult RHR, for a source that cannot supply one.
         rest_hr = 60.0
 
-    recovery = recovery_score(health_all, today_d, capabilities)
-    trimps = trimp_per_session(monthly_sessions, max_hr, rest_hr, sex=profile.get("sex"))
-    training_load = training_load_summary(trimps, today_d)
-    training_load_by_modality = {
-        "all": training_load,
-        "strength": training_load_summary(
-            [t for t in trimps if t.get("kind") == "strength"], today_d
-        ),
-        "cardio": training_load_summary(
-            [t for t in trimps if t.get("kind") == "cardio"], today_d
-        ),
-    }
-    strength_training_load = (
-        training_load_by_modality["strength"]
-        if training_load_by_modality["strength"].get("tsb") is not None
-        else training_load
-    )
+    recovery = (recovery_score(health_all, today_d, capabilities)
+                if wanted("recovery") or need_gate or want_score else None)
+    trimps = (trimp_per_session(monthly_sessions, max_hr, rest_hr, sex=profile.get("sex"))
+              if need_sessions else [])
+    training_load = None
+    training_load_by_modality = None
+    strength_training_load = None
+    if wanted("training_load", "training_load_by_modality") or need_gate:
+        training_load = training_load_summary(trimps, today_d)
+        training_load_by_modality = {
+            "all": training_load,
+            "strength": training_load_summary(
+                [t for t in trimps if t.get("kind") == "strength"], today_d
+            ),
+            "cardio": training_load_summary(
+                [t for t in trimps if t.get("kind") == "cardio"], today_d
+            ),
+        }
+        strength_training_load = (
+            training_load_by_modality["strength"]
+            if training_load_by_modality["strength"].get("tsb") is not None
+            else training_load
+        )
     # Fold TRIMP load_band, intensity_pct, and the cardio session's
     # HR-zone label back onto each monthly_session for the LLM. The zone
     # label lets a run/ride/hike entry read as "Z2 hike" or "Z4 interval"
@@ -617,23 +650,30 @@ def main() -> int:
             if t.get("kind") == "cardio":
                 s["hr_zone_label"] = t.get("hr_zone_label")
 
-    hr_volume_div = hr_at_volume_divergence(rows, monthly_sessions, db, today_d)
-    cardio_zones = cardio_hr_zones(monthly_sessions, today_d, max_hr, rest_hr)
-    auto_deloads = auto_deload_candidates(monthly_sessions, deloads, today_d)
-    weekly_health = health_metrics_weekly(health_all, today_d, weeks=4)
-    daily_activity = daily_activity_28d(health_all, workout_sessions_all, today_d)
+    hr_volume_div = (hr_at_volume_divergence(rows, monthly_sessions, db, today_d)
+                     if wanted("hr_at_volume_divergence") or need_gate else None)
+    cardio_zones = (cardio_hr_zones(monthly_sessions, today_d, max_hr, rest_hr)
+                    if wanted("cardio_hr_zones_28d") or want_score else None)
+    auto_deloads = (auto_deload_candidates(monthly_sessions, deloads, today_d)
+                    if wanted("auto_deload_candidates") or need_gate else None)
+    weekly_health = (health_metrics_weekly(health_all, today_d, weeks=4)
+                     if wanted("health_metrics_weekly") else [])
+    daily_activity = (daily_activity_28d(health_all, workout_sessions_all, today_d)
+                      if wanted("daily_activity_28d") else None)
     # ---- Daily energy expenditure. ``None`` when neither energy column
     # carries a reading in the window, so ``_compact`` drops the key and a
     # tracker without the data reads as an absent channel rather than as
     # an athlete burning nothing. It is computed HERE, above the nutrition
     # phase, because the phase block needs the measured TDEE to turn its
     # target rate into an intake number. ----
-    energy = energy_28d(health_all, today_d)
+    energy = (energy_28d(health_all, today_d)
+              if wanted("energy_28d") or (weekly is None and need_nutrition) else None)
     measured_tdee = (energy or {}).get("tdee_kcal_daily_avg")
     swim = swim_summary(
         swim_workouts_all, swim_laps_all, today_d, profile, max_hr,
-    )
-    sleep = sleep_summary(sleep_nights_all, today_d)
+    ) if wanted("swim_summary") else None
+    sleep = (sleep_summary(sleep_nights_all, today_d)
+             if wanted("sleep_summary") or need_gate or want_score else None)
     # Enrich with sleep-adjacent metrics we already import to
     # health_metrics.csv but never surfaced anywhere on the dashboard:
     # respiratory rate and Apple's "sleeping breathing disturbances"
@@ -655,13 +695,15 @@ def main() -> int:
     # when no open phase. The summarizer needs estimated_1rm to detect
     # the "lifts stalled while bulking" stop-signal, so this call must
     # happen AFTER the e1rm calculation above. ----
-    if weekly is not None:
-        nutrition_phase = weekly_nutrition_review(nutrition_phases_all, bw_all, today_d)
-    else:
-        nutrition_phase = nutrition_phase_summary(
-            nutrition_phases_all, bw_all, today_d, estimated_1rm=e1rm,
-            tdee_kcal=measured_tdee,
-        )
+    nutrition_phase = None
+    if need_nutrition:
+        if weekly is not None:
+            nutrition_phase = weekly_nutrition_review(nutrition_phases_all, bw_all, today_d)
+        else:
+            nutrition_phase = nutrition_phase_summary(
+                nutrition_phases_all, bw_all, today_d, estimated_1rm=e1rm,
+                tdee_kcal=measured_tdee,
+            )
     nutrition_phase_start = (
         ((nutrition_phase or {}).get("current") or {}).get("start_date")
     )
@@ -670,10 +712,10 @@ def main() -> int:
     # scalar and is None whenever the 95% interval spans zero. Every
     # consumer below already treats None as "no trend known" — that is the
     # point: a wrong sign is worse than a missing number here.
-    bw_trend_block = bodyweight_trend(
-        bw_all, today_d=today_d, start_date=nutrition_phase_start,
-    )
-    bw_trend = bw_trend_block["kg_per_week"]
+    bw_trend_block = (bodyweight_trend(bw_all, today_d=today_d, start_date=nutrition_phase_start)
+                      if wanted("bodyweight_trend", "bodyweight_trend_kg_per_week") or need_gate or want_score
+                      else None)
+    bw_trend = bw_trend_block["kg_per_week"] if bw_trend_block is not None else None
 
     # ---- Waist circumference. Imported by both sources into
     # ``health_metrics.csv``'s ``Waist (cm)`` column and, until now, never
@@ -689,64 +731,72 @@ def main() -> int:
     # (``_trend_verdict``), so a single measurement returns an explicit
     # ``too_few_readings`` rather than a slope. ``today_d`` anchors the
     # window, which is the second horizon guard behind ``_clip_series``.
-    waist_readings = _body_comp_readings(health_all, "waist_cm", "cm")
-    waist_latest = (
-        {"value_cm": waist_readings[-1]["cm"],
-         "date":     waist_readings[-1]["date"]}
-        if waist_readings else None
-    )
-    waist_trend_block = waist_trend(waist_readings, today_d=today_d)
-    # The vitals table draws its waist sparkline off the weekly series,
-    # the same way HRV / RHR / VO2max do.
-    weekly_health = _attach_body_comp_weekly(
-        weekly_health, waist_readings, "cm", "waist_cm", today_d, weeks=4)
+    if need_body_comp:
+        waist_readings = _body_comp_readings(health_all, "waist_cm", "cm")
+        waist_latest = (
+            {"value_cm": waist_readings[-1]["cm"],
+             "date":     waist_readings[-1]["date"]}
+            if waist_readings else None
+        )
+        waist_trend_block = waist_trend(waist_readings, today_d=today_d)
+        # The vitals table draws its waist sparkline off the weekly series,
+        # the same way HRV / RHR / VO2max do.
+        weekly_health = _attach_body_comp_weekly(
+            weekly_health, waist_readings, "cm", "waist_cm", today_d, weeks=4)
 
-    # ---- Body fat % and lean mass. The remaining two columns of the
-    # 19-col health_metrics schema, both written by both importers and,
-    # until now, read by nothing — the same gap waist had.
-    #
-    # NEITHER IS PRESENT IN ANY EXPORT YET, so what actually ships here is
-    # the empty state. The three failure modes it exists to prevent are a
-    # rendered 0.0, a flat sparkline through a single point, and the
-    # channel silently vanishing; all three read as a finding to a coach
-    # that cannot tell "unmeasured" from "unchanged".
-    #
-    # ``latest`` is a fact and is emitted as soon as one reading exists.
-    # The trend goes through the SAME gate as bodyweight and waist, so a
-    # thin series returns an explicit reason rather than a slope. Lean
-    # mass is additionally NOT independent of the other two — see
-    # ``sessions.lean_mass_trend``.
-    body_fat_readings = _body_comp_readings(health_all, "body_fat_pct", "pct")
-    body_fat_latest = (
-        {"value_pct": body_fat_readings[-1]["pct"],
-         "date":      body_fat_readings[-1]["date"]}
-        if body_fat_readings else None
-    )
-    body_fat_trend_block = body_fat_trend(body_fat_readings, today_d=today_d)
-    weekly_health = _attach_body_comp_weekly(
-        weekly_health, body_fat_readings, "pct", "body_fat_pct",
-        today_d, weeks=4)
+        # ---- Body fat % and lean mass. The remaining two columns of the
+        # 19-col health_metrics schema, both written by both importers and,
+        # until now, read by nothing — the same gap waist had.
+        #
+        # NEITHER IS PRESENT IN ANY EXPORT YET, so what actually ships here is
+        # the empty state. The three failure modes it exists to prevent are a
+        # rendered 0.0, a flat sparkline through a single point, and the
+        # channel silently vanishing; all three read as a finding to a coach
+        # that cannot tell "unmeasured" from "unchanged".
+        #
+        # ``latest`` is a fact and is emitted as soon as one reading exists.
+        # The trend goes through the SAME gate as bodyweight and waist, so a
+        # thin series returns an explicit reason rather than a slope. Lean
+        # mass is additionally NOT independent of the other two — see
+        # ``sessions.lean_mass_trend``.
+        body_fat_readings = _body_comp_readings(health_all, "body_fat_pct", "pct")
+        body_fat_latest = (
+            {"value_pct": body_fat_readings[-1]["pct"],
+             "date":      body_fat_readings[-1]["date"]}
+            if body_fat_readings else None
+        )
+        body_fat_trend_block = body_fat_trend(body_fat_readings, today_d=today_d)
+        weekly_health = _attach_body_comp_weekly(
+            weekly_health, body_fat_readings, "pct", "body_fat_pct",
+            today_d, weeks=4)
 
-    lean_mass_readings = _body_comp_readings(
-        health_all, "lean_body_mass_kg", "kg")
-    lean_mass_latest = (
-        {"value_kg": lean_mass_readings[-1]["kg"],
-         "date":     lean_mass_readings[-1]["date"]}
-        if lean_mass_readings else None
-    )
-    lean_mass_trend_block = lean_mass_trend(lean_mass_readings,
-                                            today_d=today_d)
-    weekly_health = _attach_body_comp_weekly(
-        weekly_health, lean_mass_readings, "kg", "lean_mass_kg",
-        today_d, weeks=4)
+        lean_mass_readings = _body_comp_readings(
+            health_all, "lean_body_mass_kg", "kg")
+        lean_mass_latest = (
+            {"value_kg": lean_mass_readings[-1]["kg"],
+             "date":     lean_mass_readings[-1]["date"]}
+            if lean_mass_readings else None
+        )
+        lean_mass_trend_block = lean_mass_trend(lean_mass_readings,
+                                                today_d=today_d)
+        weekly_health = _attach_body_comp_weekly(
+            weekly_health, lean_mass_readings, "kg", "lean_mass_kg",
+            today_d, weeks=4)
 
-    vo2_latest = latest_metric(health_all, "vo2max")
-    hr_recovery = compute_hr_recovery_summary(health_all, today_d)
-    acwr = compute_acwr(trimps, today_d)
-    sleep_regularity = compute_sleep_regularity_index(sleep_nights_all, today_d, window_days=14)
+    else:
+        waist_latest = waist_trend_block = None
+        body_fat_latest = body_fat_trend_block = None
+        lean_mass_latest = lean_mass_trend_block = None
+
+    vo2_latest = (latest_metric(health_all, "vo2max")
+                  if wanted("vo2max_latest", "vo2_percentile") or want_score else None)
+    hr_recovery = (compute_hr_recovery_summary(health_all, today_d)
+                   if wanted("hr_recovery") else None)
+    acwr = compute_acwr(trimps, today_d) if wanted("acwr") or need_gate or want_score else None
+    sleep_regularity = (compute_sleep_regularity_index(sleep_nights_all, today_d, window_days=14)
+                        if wanted("sleep_regularity") or need_gate or want_score else None)
 
     full_report = not args.field and not args.for_coach
-    want_score = full_report or "longevity_score" in args.field
     want_percentile = want_score or "vo2_percentile" in args.field
     sex = profile.get("sex")
     longevity_state = None
@@ -776,7 +826,7 @@ def main() -> int:
         )
 
     session_recommendation = None
-    if weekly is None:
+    if weekly is None and need_gate:
         # The dated session diagnostic has no authority over the weekly plan.
         session_recommendation = compute_session_recommendation(
             recovery=recovery,
@@ -864,9 +914,11 @@ def main() -> int:
                   if meta.get("primary")},
         sessions_per_week=sessions_per_week,
         cadence_deload=cadence_deload_week(session_recommendation, block),
-    ) if weekly is None else None
-    last_session, last_session_reason = last_strength_session_type(
-        rows, plans_parsed, db, today_d)
+    ) if weekly is None and wanted("muscle_floors") else None
+    last_session, last_session_reason = (
+        last_strength_session_type(rows, plans_parsed, db, today_d)
+        if wanted("last_session_type", "last_session_type_reason") else (None, None)
+    )
     if priority_unknown:
         # A typo in the profile override must not resolve silently to
         # ``maintain``: that drops a muscle out of the emphasis set, which
@@ -890,7 +942,7 @@ def main() -> int:
         "monthly_sessions": monthly_sessions,
         "weekly_volume_per_muscle": weekly_volume,
         "estimated_1rm": e1rm,
-        "progression_summary": progression_summary(rows, catalog),
+        "progression_summary": progression_summary(rows, catalog) if wanted("progression_summary") else None,
         "stale_exercises": stale,
         "unknown_exercises": sorted(unknown_set),
         "adherence":            adherence,
@@ -909,7 +961,7 @@ def main() -> int:
         "synergist_credit_offset": SYNERGIST_CREDIT_OFFSET,
         "deloads": deloads,
         "auto_deload_candidates": auto_deloads,
-        "cardio_last_28d": cardio_last_28d(rows, today_d),
+        "cardio_last_28d": cardio_last_28d(rows, today_d) if wanted("cardio_last_28d") else None,
         "cardio_hr_zones_28d": cardio_zones,
         "swim_summary": swim,
         "sleep_summary": sleep,
@@ -935,7 +987,8 @@ def main() -> int:
         "health_metrics_weekly": weekly_health,
         "health_metrics_recent": health_recent if args.include_daily_health else None,
         "vo2max_latest": vo2_latest,
-        "vo2max_trend_per_4w": metric_trend_per_4w(health_all, "vo2max"),
+        "vo2max_trend_per_4w": (metric_trend_per_4w(health_all, "vo2max")
+                                if wanted("vo2max_trend_per_4w") else None),
         "session_recommendation": session_recommendation,
         "session_target_min":     session_target_min,
         "target_working_sets":    target_working_sets,

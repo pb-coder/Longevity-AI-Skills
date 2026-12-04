@@ -487,7 +487,6 @@ def main() -> int:
     fit = None
     retired = retired_movements(person)
     block_adherence = adherence
-    rotation_excluded = retired | unavailable_movements(person)
     if weekly is not None:
         try:
             fit = exercise_fit_summary(
@@ -509,6 +508,7 @@ def main() -> int:
         rotation_excluded = retired
         block_adherence = {**(adherence or {}), "benched": sorted(retired)}
     else:
+        rotation_excluded = retired | unavailable_movements(person)
         retired = rotation_excluded
         rotation_excluded = rotation_excluded | {
             b["exercise"] for b in (adherence or {}).get("benched") or []

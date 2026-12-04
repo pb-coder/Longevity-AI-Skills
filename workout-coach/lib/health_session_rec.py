@@ -6,8 +6,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from tracker.contracts import SessionRecommendation, SessionRationaleEntry  # noqa: F401
-from .health_recovery import _z_score_signal
-from .health_windowing import baseline_60d, latest_metric, _mean_or_none, _values_in_window
+from .health_windowing import baseline_60d, latest_metric, _mean_or_none
 from .parsing import _parse_iso_date
 
 

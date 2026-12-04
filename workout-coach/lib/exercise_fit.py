@@ -187,6 +187,16 @@ def exercise_fit_summary(person: str, week_start: date, week_end: date, *, histo
     anchor = _date(as_of) if as_of is not None else start
     profile = load_profile(person)
     legacy = read_bench_log(person)
+    # Resolve each exact input once per summary; lookup reparses the catalog.
+    # Keep raw spellings as keys so unknown-name fallback stays unchanged, and
+    # leave the cache local so later summaries see catalog/alias edits.
+    resolved_names = {}
+
+    def resolve_name(name):
+        if name not in resolved_names:
+            resolved_names[name] = lookup(name) or name.strip()
+        return resolved_names[name]
+
     default_gym = (profile["default_gym"] if "default_gym" in profile
                    else legacy.get("current_gym") or "")
     restrictions = [dict(rule, source="profile") for rule in profile["restrictions"]]
@@ -197,7 +207,7 @@ def exercise_fit_summary(person: str, week_start: date, week_end: date, *, histo
         if disposition not in {"retired", "unavailable"}:
             continue
         # Historical names should remain binding even if a catalog changes.
-        exercise = lookup(entry["exercise"]) or entry["exercise"].strip()
+        exercise = resolve_name(entry["exercise"])
         base = {"exercise": exercise, "type": disposition, "source": "legacy"}
         if disposition == "retired":
             restrictions.append(base)
@@ -232,7 +242,7 @@ def exercise_fit_summary(person: str, week_start: date, week_end: date, *, histo
         outcome = row.get("outcome", "completed")
         if outcome not in {"completed", "omitted", "swapped"}:
             continue
-        name = lookup(row["exercise"]) or row["exercise"].strip()
+        name = resolve_name(row["exercise"])
         key = (name, row.get("gym"), row.get("variant"))
         observation_key = (key, day, outcome)
         if observation_key in seen:

@@ -1816,6 +1816,10 @@ def derived_starting_load(exercise: str, e1rm: dict, catalog: dict,
 # enough to give the coach a real choice without turning the payload into
 # a copy of the catalog.
 ROTATION_CANDIDATES_PER_PATTERN = 3
+# Keep previously performed choices separate from the novel shortlist so a
+# prior lift does not crowd out new options. This is a bounded, oldest-first
+# history view, not a ranking of exercise effectiveness or individual fit.
+ROTATION_PREVIOUSLY_PERFORMED_PER_PATTERN = 6
 # Only patterns the person has trained inside this window are offered.
 # Deriving a bench-press weight from a squat the person last did in
 # February is not a derivation, it is a guess with arithmetic on top.
@@ -1905,9 +1909,10 @@ def _candidate_rank(cand: dict, logged_by_pattern: dict) -> tuple:
 
 
 def _pick_per_pattern(cands: list[dict], per_pattern: int,
-                      logged_by_pattern: dict, catalog: dict) -> list[dict]:
+                      logged_by_pattern: dict, catalog: dict, *,
+                      rank_key=None) -> list[dict]:
     """The ``per_pattern`` best offers for one pattern group."""
-    ranked = sorted(cands, key=lambda c: _candidate_rank(c, logged_by_pattern))
+    ranked = sorted(cands, key=rank_key or (lambda c: _candidate_rank(c, logged_by_pattern)))
     quota = _max_per_equipment(per_pattern)
     used: dict[str, int] = {}
     picked: list[dict] = []
@@ -1975,6 +1980,7 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
     ever_logged: set[str] = set()
     logged_by_pattern: dict[str, set[str]] = {}
     last_trained: dict[str, date] = {}
+    performed_dates: dict[str, set[date]] = {}
     earliest: "date | None" = None
     for r in rows:
         if not _is_working_set(r):
@@ -1983,11 +1989,12 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
         meta = catalog.get(key)
         if meta is None or catalog_excludes_work(meta, explicit_work=r.get("set_role") == "working"):
             continue
-        ever_logged.add(key)
-        logged_by_pattern.setdefault(meta["pattern"], set()).add(meta["name"])
         d = _parse_iso_date(r.get("date"))
         if d is None or d > today_d:
             continue
+        ever_logged.add(key)
+        logged_by_pattern.setdefault(meta["pattern"], set()).add(meta["name"])
+        performed_dates.setdefault(key, set()).add(d)
         if earliest is None or d < earliest:
             earliest = d
         if d > last_trained.get(meta["pattern"], date.min):
@@ -2036,10 +2043,51 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
         by_pattern.setdefault(meta["pattern"], []).append(derived)
 
     out: list[dict] = []
+    coach_out: list[dict] = []
     for pattern in sorted(by_pattern):
         out.extend(_pick_per_pattern(by_pattern[pattern], per_pattern,
                                      logged_by_pattern, catalog))
-    if not out:
+        # Weekly coaching chooses options without treating an estimated
+        # cross-exercise starting load as evidence of exercise suitability.
+        # Use name affinity only as an organizational heuristic, preserve
+        # equipment diversity, and flag all options for contextual fit.
+        chosen = _pick_per_pattern(
+            by_pattern[pattern], per_pattern, logged_by_pattern, catalog,
+            rank_key=lambda c: (-_affinity(c["exercise"], logged_by_pattern.get(c["pattern"], set())),
+                                c["exercise"]),
+        )
+        for candidate in chosen:
+            meta = catalog[candidate["exercise"].lower()]
+            coach_out.append({
+                "exercise": candidate["exercise"], "pattern": pattern,
+                "equipment": meta.get("equipment"),
+                "eligibility": "requires_context_review",
+                "load_basis": "bodyweight" if meta.get("equipment") == "BW" else "effort_based",
+            })
+    # A previously logged exercise can be a useful alternative. Do not
+    # equate logging with availability or tolerance, nor transfer an old
+    # load across an unknown location, machine or variant. Permanently
+    # excluded names are filtered; scoped restrictions require the planned
+    # date, gym and variant and must be checked against exercise_fit.
+    previously_by_pattern: dict[str, list[dict]] = {}
+    for key, days in performed_dates.items():
+        if key in banned:
+            continue
+        meta = catalog[key]
+        previously_by_pattern.setdefault(meta["pattern"], []).append({
+            "exercise": meta["name"],
+            "pattern": meta["pattern"],
+            "equipment": meta.get("equipment"),
+            "last_logged": max(days).isoformat(),
+            "logged_days": len(days),
+            "eligibility": "requires_context_review",
+        })
+    previously_performed = []
+    for pattern in sorted(previously_by_pattern):
+        options = sorted(previously_by_pattern[pattern],
+                         key=lambda item: (item["last_logged"], item["exercise"]))
+        previously_performed.extend(options[:ROTATION_PREVIOUSLY_PERFORMED_PER_PATTERN])
+    if not out and not previously_performed:
         return {}
     return {
         "derivation": (
@@ -2065,6 +2113,8 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
         "compound_cap":      NOVEL_COMPOUND_CAP,
         "patterns":          len(by_pattern),
         "candidates":        out,
+        "coach_candidates":  coach_out,
+        "previously_performed": previously_performed,
     }
 
 

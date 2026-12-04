@@ -49,7 +49,9 @@ class WeeklyJourneyTests(unittest.TestCase):
         week = snapshot['weekly_plan']
         names = ['Cable Lateral Raise', 'Flat Barbell Bench Press', 'Dumbbell Bicep Curl']
         return {'as_of': week['as_of'], 'week_start': week['week_start'],
-                'week_end': week['week_end'], 'sessions': [
+                'week_end': week['week_end'],
+                'exercise_review': {'reviewed_on': week['as_of'], 'outcome': 'kept',
+                                    'reason': 'Initial selection reviewed.'}, 'sessions': [
                     {'id': f'session-{n}', 'date': day, 'type': 'Strength',
                      'duration_min': 45, 'gym': 'Gym A',
                      'exercises': [{'name': name, 'sets': [{'reps': 8}]} for name in names]}
@@ -127,7 +129,9 @@ class WeeklyJourneyTests(unittest.TestCase):
         self.assertEqual(snapshot['weekly_plan']['training_days'], [])
         week = snapshot['weekly_plan']
         draft = {'as_of': week['as_of'], 'week_start': week['week_start'],
-                 'week_end': week['week_end'], 'sessions': [
+                 'week_end': week['week_end'],
+                 'exercise_review': {'reviewed_on': week['as_of'], 'outcome': 'kept',
+                                     'reason': 'Initial selection reviewed.'}, 'sessions': [
                      {'id': f'flex-{n}', 'type': 'Strength', 'duration_min': 30,
                       'exercises': [{'name': 'Bodyweight Split Squat', 'sets': [{'reps': 10}]}]}
                      for n in (1, 2)]}

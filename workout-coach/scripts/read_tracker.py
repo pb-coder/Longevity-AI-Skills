@@ -357,7 +357,8 @@ def main() -> int:
     revisions = None
     if args.weekly:
         from workout_coach.lib.weekly_prescription import (
-            latest_published_weeks, read_week_revisions, week_history_issues,
+            latest_published_weeks, read_week_revisions, unambiguous_week_revisions,
+            week_history_issues,
         )
 
         revisions = read_week_revisions(person)
@@ -385,6 +386,12 @@ def main() -> int:
                     and record["prescription"]["week_end"] < weekly["week_start"]]
         prior_week = max(previous, key=lambda record: record["prescription"]["week_start"],
                          default=None)
+        if args.for_coach:
+            from workout_coach.lib.exercise_review import review_status
+            weekly["exercise_review"] = review_status(
+                today_d, weekly["week_start"], published, existing_week=existing_week,
+                history_incomplete=any(record is None for _, record in
+                    unambiguous_week_revisions(revisions, as_of=today_d)))
         if existing_week is not None and args.sessions is None and args.training_days is None:
             weekly["session_count"] = len(existing_week["prescription"]["sessions"])
         sessions_per_week = weekly["session_count"]

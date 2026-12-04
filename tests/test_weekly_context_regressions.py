@@ -49,6 +49,8 @@ class WeeklyContextRegressionTests(unittest.TestCase):
         snapshot = self.read('2026-05-17', '--training-days', '2026-05-18,2026-05-22')
         w = snapshot['weekly_plan']
         doc = {'as_of': w['as_of'], 'week_start': w['week_start'], 'week_end': w['week_end'],
+               'exercise_review': {'reviewed_on': w['as_of'], 'outcome': 'kept',
+                                   'reason': 'Initial selection reviewed.'},
                'sessions': [
                    {'id': 'first', 'date': '2026-05-18', 'type': 'Full Body', 'duration_min': 45,
                     'exercises': [{'name': 'Flat Barbell Bench Press', 'load_basis': None,

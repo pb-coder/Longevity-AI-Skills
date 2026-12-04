@@ -16,6 +16,7 @@ from shared.workout_context import equipment_context
 from tracker.atomic_io import write_text_atomic
 from .extract import load_exercises_db
 from .exercise_fit import excluded_for_session, validate_person
+from .exercise_review import planned_exercises, review_status
 
 
 class PublishError(ValueError):
@@ -107,7 +108,7 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
     warnings: list[str] = []
     if not isinstance(doc, dict) or not isinstance(tracker, dict):
         return ['draft and tracker must be JSON objects'], warnings
-    _fields(doc, {'week_start', 'week_end', 'as_of', 'sessions'}, 'draft', errors)
+    _fields(doc, {'week_start', 'week_end', 'as_of', 'sessions', 'exercise_review'}, 'draft', errors)
     snapshot = tracker.get('weekly_plan')
     if not isinstance(snapshot, dict):
         return errors + ['tracker must contain a weekly_plan snapshot'], warnings
@@ -117,6 +118,25 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
     for k in ('week_start', 'week_end', 'as_of'):
         if doc.get(k) != snapshot.get(k):
             errors.append(f'{k} differs from tracker weekly_plan')
+    review_prompt = snapshot.get('exercise_review')
+    review = doc.get('exercise_review')
+    if isinstance(review_prompt, dict) and review_prompt.get('required') and review is None:
+        errors.append('exercise_review: a review decision is required for this new week')
+    if 'exercise_review' in doc:
+        if not isinstance(review, dict):
+            errors.append('exercise_review: must be an object')
+        else:
+            _fields(review, {'reviewed_on', 'outcome', 'reason'}, 'exercise_review', errors)
+            reviewed_on = _date(review.get('reviewed_on'))
+            if (not reviewed_on or reviewed_on.isoformat() != review.get('reviewed_on')
+                    or not as_of or reviewed_on > as_of):
+                errors.append('exercise_review.reviewed_on: valid review date no later than as_of required')
+            if isinstance(review_prompt, dict) and review_prompt.get('required') and reviewed_on != as_of:
+                errors.append('exercise_review.reviewed_on: must match as_of for a new review')
+            if review.get('outcome') not in ('changed', 'kept', 'deferred'):
+                errors.append('exercise_review.outcome: expected changed, kept or deferred')
+            if not _text(review.get('reason'), 300):
+                errors.append('exercise_review.reason: plain single-line explanation required')
     sessions = doc.get('sessions')
     if not isinstance(sessions, list) or len(sessions) != snapshot.get('session_count'):
         return errors + ['session count differs from tracker weekly_plan'], warnings
@@ -256,6 +276,15 @@ def _readable_history(doc: dict) -> bool:
     if any(day is None or day.isoformat() != doc[key]
            for day, key in zip(days, ('as_of', 'week_start', 'week_end'))):
         return False
+    if 'exercise_review' in doc:
+        review = doc['exercise_review']
+        if not isinstance(review, dict) or set(review) != {'reviewed_on', 'outcome', 'reason'}:
+            return False
+        reviewed = _date(review.get('reviewed_on'))
+        if (not reviewed or reviewed.isoformat() != review.get('reviewed_on')
+                or reviewed > days[0] or review.get('outcome') not in ('changed', 'kept', 'deferred')
+                or not _text(review.get('reason'), 300)):
+            return False
     as_of, start, end = days
     if (end - start).days != 6 or as_of > end:
         return False
@@ -488,6 +517,55 @@ def publish_week(person: str, doc: dict, tracker: dict, *, amend: bool = False) 
             if errors:
                 raise PublishError(errors)
             warnings.extend(draft_warnings)
+
+        # A completed review records a past decision. A revision cannot
+        # silently rewrite or erase it. A deferred review may be completed
+        # later, with a new date and a fresh comparison.
+        review = doc.get('exercise_review')
+        previous_review = (latest or {}).get('prescription', {}).get('exercise_review')
+        if isinstance(previous_review, dict) and previous_review.get('outcome') in ('changed', 'kept'):
+            if review != previous_review:
+                raise PublishError(['completed exercise_review must remain unchanged in revisions'], kind='history_conflict')
+        new_review = isinstance(review, dict) and review != previous_review
+        if new_review and review.get('reviewed_on') != doc['as_of']:
+            raise PublishError(['new exercise_review.reviewed_on must match as_of'])
+
+        # Evaluate the scheduling requirement from authoritative history
+        # under the publication lock as well as the supplied snapshot. Old
+        # callers without review status retain their existing contract.
+        if isinstance(snapshot.get('exercise_review'), dict):
+            published = latest_published_weeks(person, _date(doc['as_of']), revisions=revisions)
+            actual = review_status(_date(doc['as_of']), doc['week_start'], published, existing_week=latest)
+            if actual['required'] and not isinstance(review, dict):
+                raise PublishError(['exercise_review: a review decision is required for this new week'])
+        if new_review and review.get('outcome') in ('changed', 'kept'):
+            # A new review of an existing week describes its current
+            # prescription, not the week that preceded its first draft.
+            # For a new week, use the latest applicable preceding week.
+            preceding = latest['prescription'] if latest else None
+            history_incomplete = any(record is None for _, record in
+                                     unambiguous_week_revisions(revisions, as_of=_date(doc['as_of'])))
+            if preceding is None and not history_incomplete:
+                published = latest_published_weeks(person, _date(doc['as_of']), revisions=revisions)
+                prior = [r for r in published if r['prescription']['week_end'] < doc['week_start']
+                         and r['prescription']['week_start'] <= doc['as_of']]
+                if prior:
+                    preceding = max(prior, key=lambda r: r['prescription']['week_start'])['prescription']
+            if preceding is not None:
+                catalog = load_exercises_db(DATABASE_PATH)
+                before, after = planned_exercises(preceding, catalog), planned_exercises(doc, catalog)
+                # Different session counts can change the set of exercises
+                # for scheduling reasons, independently of this review.
+                # An assessment can also keep its selection while omitting
+                # work from a shortened week. Do not equate either with an
+                # asserted replacement or a failed review.
+                comparable = (isinstance(preceding.get('sessions'), list)
+                              and len(preceding['sessions']) == len(doc['sessions']))
+                if before is not None and after is not None:
+                    if review['outcome'] == 'changed' and before == after:
+                        raise PublishError(['exercise_review.outcome: no working exercise or variant changed'])
+                    if comparable and review['outcome'] == 'kept' and after - before:
+                        raise PublishError(['exercise_review.outcome: working exercises or variants changed'])
 
         digest = _prescription_digest(doc)
         rendered = render_week(doc)

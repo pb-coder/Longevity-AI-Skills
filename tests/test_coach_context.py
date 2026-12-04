@@ -53,8 +53,14 @@ class CoachContextTests(unittest.TestCase):
             self.assertEqual(original['adherence']['sessions_performed'],
                              compact['adherence']['sessions_matched_to_logs'])
             self.assertIn('logs can be incomplete', compact['adherence']['interpretation'])
-        self.assertEqual(original['rotation_candidates']['candidates'],
-                         compact['rotation_candidates']['candidates'])
+        raw_candidates = original['rotation_candidates']['coach_candidates']
+        coach_candidates = compact['rotation_candidates']['candidates']
+        self.assertEqual([x['exercise'] for x in raw_candidates],
+                         [x['exercise'] for x in coach_candidates])
+        for candidate in coach_candidates:
+            self.assertTrue({'load_kg', 'ref', 'ref_e1rm_kg', 'ref_last',
+                             'transfer', 'confidence', 'note'}.isdisjoint(candidate))
+            self.assertIn(candidate['load_basis'], ('effort_based', 'bodyweight'))
         self.assertNotIn('derivation', compact['rotation_candidates'])
         self.assertNotIn('longevity_state', compact)
         self.assertNotIn('longevity_score', compact)

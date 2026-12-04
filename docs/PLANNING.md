@@ -14,10 +14,20 @@ For commands and file locations, see the [workflow guide](WORKFLOW.md); the
    workout is not evidence that it was performed.
 2. **Make coaching decisions.** The AI coach chooses the split, exercises,
    order and doses for the person's goals, constraints and available time.
-   It should retain exercises that remain useful and change them for a reason;
-   six weeks on the calendar does not automatically replace them. Place
-   priority work early when useful, accounting for fatigue and preferences.
-   An unfamiliar exercise or equipment setup needs a cautious starting dose.
+   The snapshot prompts the coach to review the selection at an approximately
+   six-week checkpoint, or when no earlier review is recorded, without asking
+   the person to count weeks. A change in circumstances can prompt review sooner.
+   It considers a small purposeful change, such as replacing an accessory with a
+   suitable alternative, and records the decision. Variety can be a reason to
+   change; equipment, restrictions, training purpose and available evidence
+   decide whether an alternative fits. A review does not require a change.
+   A completed change-or-keep decision starts the next checkpoint; a deferred
+   review remains due. Reusing or amending the current week does not force a
+   new review.
+   Place priority work early when useful, accounting for fatigue and
+   preferences. An unfamiliar exercise or uncertain equipment setup needs a
+   cautious, effort-based starting dose, not a weight calculated from a
+   different exercise.
 3. **Validate and publish.** The coach drafts a structured week and sends it,
    together with the same snapshot, to the publisher. The publisher checks the
    period, session structure, canonical exercises, explicit exercise
@@ -42,12 +52,20 @@ warning. A selected week with unresolved history issues is reported in the
 snapshot; an older fallback is not necessarily the current plan. A new block is recorded only
 when explicitly started, not automatically at a calendar boundary.
 
+New weekly prescriptions may contain an `exercise_review` record. Existing
+weeks remain readable, but an older publisher that does not recognize this field
+cannot reliably revise a new prescription. Update the coach and publisher on
+each machine before revising those weeks; do not strip the record to bypass a
+validation error, as that loses the review history.
+
 ## What the checks do—and do not—guarantee
 
 The software prepares evidence and validates the prescription; it does **not**
 independently generate the training plan or automatically rotate exercises.
 The AI coach still has to interpret the evidence, select appropriate movements,
-judge exercise order and review warnings. Validation does not prove that the
+judge exercise order and review warnings. The review record confirms that a
+decision was recorded; it does not guarantee a swap or prove that a change
+preserves muscle coverage or is suitable. Validation does not prove that the
 exercise selection is scientifically optimal, the prescribed load or estimated
 duration is realistic, the equipment exists, or an unrecorded restriction is respected.
 Those depend on accurate context and coaching judgment. A passing test suite

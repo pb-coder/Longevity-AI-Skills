@@ -34,7 +34,9 @@ class WeeklyLogFeedbackTests(unittest.TestCase):
             snapshot = read('2026-05-24', '--training-days', '2026-05-25,2026-05-29')
             week = snapshot['weekly_plan']
             doc = {'as_of': week['as_of'], 'week_start': week['week_start'],
-                   'week_end': week['week_end'], 'sessions': [
+                   'week_end': week['week_end'],
+                   'exercise_review': {'reviewed_on': week['as_of'], 'outcome': 'kept',
+                                       'reason': 'Initial selection reviewed.'}, 'sessions': [
                        {'id': 'a', 'date': '2026-05-25', 'type': 'Full Body', 'duration_min': 45,
                         'exercises': [
                             {'name': 'Flat Barbell Bench Press', 'sets': [{'reps': 8, 'load_kg': 40}]},
@@ -101,7 +103,9 @@ class WeeklyLogFeedbackTests(unittest.TestCase):
             snapshot = read('2026-05-17', '--training-days', '2026-05-18', '--minutes', '30')
             week = snapshot['weekly_plan']
             doc = {'as_of': week['as_of'], 'week_start': week['week_start'],
-                   'week_end': week['week_end'], 'sessions': [
+                   'week_end': week['week_end'],
+                   'exercise_review': {'reviewed_on': week['as_of'], 'outcome': 'kept',
+                                       'reason': 'Initial selection reviewed.'}, 'sessions': [
                        {'id': 'a', 'date': '2026-05-18', 'type': 'Lower', 'duration_min': 30,
                         'exercises': [{'name': 'Bodyweight Squat', 'sets': [
                             {'reps': 5, 'warmup': True}, {'reps': 10, 'warmup': False}]}]}]}

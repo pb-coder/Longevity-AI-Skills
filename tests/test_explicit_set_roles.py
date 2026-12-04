@@ -256,6 +256,8 @@ class ExplicitSetRoleTests(unittest.TestCase):
         snapshot_path = root / 'snapshot.json'
         snapshot_path.write_text(snapshot.stdout)
         draft = copy.deepcopy(self.doc)
+        draft['exercise_review'] = {'reviewed_on': draft['as_of'], 'outcome': 'kept',
+                                    'reason': 'Initial selection reviewed.'}
         draft['sessions'][0]['exercises'] = [{'name': 'Glute Bridge', 'sets': [
             {'seconds': 30, 'load_kg': 10, 'warmup': False}]}]
         draft_path = root / 'draft.json'

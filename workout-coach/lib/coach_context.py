@@ -119,9 +119,30 @@ def coach_context(snapshot: dict) -> dict:
         }
     rotation = result.get("rotation_candidates")
     if isinstance(rotation, dict):
-        result["rotation_candidates"] = {
-            key: value for key, value in rotation.items() if key != "derivation"
-        }
+        # A same-pattern sibling is not a validated way to infer a starting
+        # weight for an unfamiliar movement. Keep the candidate identities,
+        # but suppress transfer coefficients, derived kg and confidence in
+        # this model-facing view. The full legacy report remains unchanged;
+        # same-exercise comparable `next_dose` references are unaffected.
+        omitted = {"derivation", "novelty_discount", "compound_cap", "target_reps", "coach_candidates"}
+        safe = {key: value for key, value in rotation.items() if key not in omitted}
+        # Candidate identities for the coach are selected independently of
+        # speculative sibling-load calculations. Older inputs without this
+        # projection still receive the conservative sanitization below.
+        if isinstance(rotation.get("coach_candidates"), list):
+            safe["candidates"] = rotation["coach_candidates"]
+        if isinstance(safe.get("candidates"), list):
+            safe["candidates"] = [
+                {**{k: v for k, v in entry.items() if k not in {
+                    "load_kg", "ref", "ref_e1rm_kg", "ref_last", "transfer", "confidence", "note"
+                }}, "load_basis": "bodyweight" if entry.get("load_basis") == "bodyweight" else "effort_based"}
+                if isinstance(entry, dict) else entry for entry in safe["candidates"]
+            ]
+        safe["starting_load_guidance"] = (
+            "For unfamiliar movements or uncertain setups, use a conservative "
+            "effort-based first dose; no cross-exercise starting load is established."
+        )
+        result["rotation_candidates"] = safe
     block = result.get("block")
     if isinstance(block, dict):
         # These fields encode legacy mandatory core/deload rules and an old

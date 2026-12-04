@@ -1939,39 +1939,19 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
                         window_days: int = ROTATION_CANDIDATE_WINDOW_DAYS,
                         exclude: set | None = None,
                         priority_tiers: dict | None = None) -> dict:
-    """Never-performed catalog movements the coach can legally prescribe.
+    """Return catalog options for recently trained, emphasized, and gap patterns.
 
-    Scoped to pattern groups the person trained in the last
-    ``window_days`` — those have a reference load to derive from —
-    **plus** every pattern belonging to a muscle the priority tiers mark
-    ``emphasis``, whether or not it has been trained, **plus** each of
-    `MAIN_PATTERNS` with no working set in the window. For that last group
-    the "never-performed" filter is lifted too, so the movement the
-    person did last year is offered, priced from their own history.
+    ``candidates`` retains the legacy ranked shortlist and its estimated
+    starting loads. ``coach_candidates`` selects options without relying on
+    those estimates; the compact weekly coach view uses these with an
+    effort-based first dose for unfamiliar or uncertain setups.
+    ``previously_performed`` separately offers a bounded list of logged
+    movements, without transferring their old loads. The legacy shortlist
+    also permits previously performed movements for untrained main patterns.
 
-    That second clause is the point. The window gate excluded exactly the
-    categories the weekly spec forces the coach to add: for both people
-    ``CORE/Anti-Rotation``, ``CORE/Anti-Lateral-Flexion`` and
-    ``CORE/Rotation`` offered ZERO candidates, and those are the three
-    ``min_pattern_categories_per_week`` demands and the ones the bench
-    guard names as stranded. A pattern is at zero because it is the gap,
-    so gating novelty on recent work in it closed the only channel that
-    could fill it. Emphasis patterns come through with whatever load
-    basis is honest, ``load_kg: None`` included — SKILL.md makes
-    ``candidates[].load_kg`` the only legal source of a starting weight,
-    so a movement missing from this list is a movement the coach has to
-    invent a dose for.
-
-    ``exclude`` drops movements the coach must not prescribe — the D5
-    bench list and the retired movements (`adherence.retired_movements`),
-    which read_tracker passes in. Without it the payload contradicted itself, naming
-    ``Leg Curl (Lying)`` in ``adherence.benched`` ("must not
-    re-prescribe") and offering it here at a derived 45.0 kg.
-
-    Returns a block whose ``derivation`` states the rule once and whose
-    ``candidates`` carry only the numbers. Repeating the rule per entry
-    cost 23 KB — a fifth of the whole payload — to say the same sentence
-    fifty times.
+    ``exclude`` removes caller-supplied names, but inclusion in any list does
+    not establish that an exercise is suitable or available. Session-specific
+    restrictions, equipment, date, and variant must be checked in context.
     """
     cutoff = today_d - timedelta(days=max(window_days - 1, 0))
     banned = {(n or "").strip().lower() for n in (exclude or set())}

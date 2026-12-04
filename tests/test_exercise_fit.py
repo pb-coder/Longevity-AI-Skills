@@ -5,6 +5,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
+from shared import exercises_database
 from workout_coach.lib import exercise_fit as fit
 
 START = date(2026, 11, 23)
@@ -74,6 +75,36 @@ class ExerciseFitTests(unittest.TestCase):
         self.assertEqual(records['Dead Hang']['fit'], 'unknown')
         self.assertEqual(records['Pull-Up']['fit'], 'uncertain')
         self.assertEqual(result['excluded'], [])
+
+    def test_repeated_history_resolves_once_per_exact_input_and_preserves_groups(self):
+        rows = [
+            {'exercise': 'Deadhang', 'date': '2026-11-18'},
+            {'exercise': 'Dead Hang', 'date': '2026-11-19'},
+            {'exercise': ' Mystery Lift! ', 'date': '2026-11-19'},
+            {'exercise': 'mystery lift!', 'date': '2026-11-19'},
+            # This name is also an alias input; canonical names win.
+            {'exercise': 'Incline Chest Press Machine', 'date': '2026-11-19'},
+        ] * 30
+        with patch.object(fit, 'lookup', wraps=fit.lookup) as lookup:
+            result = fit.exercise_fit_summary('Person', START, END, history=rows)
+        self.assertEqual(lookup.call_count, 5)
+        records = result['history']
+        self.assertEqual([r['exercise'] for r in records], [
+            'Dead Hang', 'Mystery Lift!', 'mystery lift!', 'Incline Chest Press Machine'])
+        self.assertEqual([r['completed'] for r in records], [2, 1, 1, 1])
+
+    def test_alias_changes_are_visible_to_the_next_summary(self):
+        aliases = self.path.parent / 'aliases.md'
+        row = [{'exercise': 'Fixture Alias', 'date': '2026-11-18'}] * 2
+        with patch.object(exercises_database, 'ALIASES_PATH', aliases):
+            aliases.write_text('| User input | Canonical name | Notes |\n|---|---|---|\n'
+                               '| Fixture Alias | Dead Hang | — |\n')
+            first = fit.exercise_fit_summary('Person', START, END, history=row)
+            aliases.write_text('| User input | Canonical name | Notes |\n|---|---|---|\n'
+                               '| Fixture Alias | Pull-Up | — |\n')
+            second = fit.exercise_fit_summary('Person', START, END, history=row)
+        self.assertEqual(first['history'][0]['exercise'], 'Dead Hang')
+        self.assertEqual(second['history'][0]['exercise'], 'Pull-Up')
 
     def test_atomic_save_is_idempotent_and_records_history(self):
         profile = {'goals': [{'type': 'swim'}]}

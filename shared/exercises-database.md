@@ -1,9 +1,9 @@
 # Exercises Database
 
 Organized by primary muscle group > movement pattern. Tags:
-- `[BB]` Barbell `[DB]` Dumbbell `[Cable]` `[Machine]` `[BW]` Bodyweight `[Smith]` `[LM]` Landmine `[Band]` `[Plate]` loose weight plate `[Furniture]` chair / table / bed / desk / step edge `[Towel]` towel or bedsheet, incl. floor slider `[Door]` closed latched solid-core door + towel or sheet
+- `[BB]` Barbell `[DB]` Dumbbell `[BB/DB]` Barbell or dumbbell, setup unspecified `[Cable]` `[Machine]` `[BW]` Bodyweight `[Smith]` `[LM]` Landmine `[Band]` `[Plate]` loose weight plate `[Furniture]` chair / table / bed / desk / step edge `[Towel]` towel or bedsheet, incl. floor slider `[Door]` closed latched solid-core door + towel or sheet
 - `+muscle` = synergist (coach counts as 0.5 set for that muscle)
-- `◆` = lengthened-position emphasis (prioritize per §5 of training science)
+- `◆` = proposed lengthened-position emphasis (descriptive, not a superiority ranking; see §5 of training science)
 
 ---
 
@@ -95,10 +95,11 @@ Organized by primary muscle group > movement pattern. Tags:
 - Seated Row Machine [Machine] — +biceps, +rear delt
 - Chest Supported Row Machine [Machine] — +biceps, +rear delt
 - Chest Supported T-Bar Row [BB] — +biceps, +rear delt
+- Dumbbell Chest Supported Row [DB] — +biceps, +rear delt (requires a suitable bench)
 - Cable Single Arm Row [Cable] — +biceps, +rear delt
 - Straight Arm Cable Row [Cable]
 - Smith Machine Row [Smith] — +biceps, +rear delt
-- Seal Row [BW] — +biceps, +rear delt
+- Seal Row [BB/DB] — +biceps, +rear delt
 - Landmine Row [LM] — +biceps, +rear delt
 - Low Row Machine [Machine] — +biceps, +rear delt
 - Table Inverted Row [Furniture] — +biceps, +rear delt
@@ -239,6 +240,7 @@ Organized by primary muscle group > movement pattern. Tags:
 - Hack Squat [Machine] — +glutes ◆ (deep)
 - Belt Squat Machine [Machine] — +glutes ◆
 - Vertical Leg Press [Machine] — +glutes ◆
+- Leg Press [Machine] — +glutes (foot placement dependent)
 - Pendulum Squat [Machine] — +glutes ◆
 - Smith Machine Squat [Smith] — +glutes
 - Cable Squat [Cable]
@@ -254,6 +256,7 @@ Organized by primary muscle group > movement pattern. Tags:
 - Bulgarian Split Squat Jump [BW] — +glutes
 - Dumbbell Split Squat [DB] — +glutes
 - Bodyweight Split Squat [BW] — +glutes
+- Bodyweight Reverse Lunge [BW] — +glutes
 - Bodyweight Bulgarian Split Squat [Furniture] — +glutes ◆
 - ATG Split Squat [BW] — +glutes ◆
 - Step-Up [Furniture] — +glutes
@@ -264,7 +267,6 @@ Organized by primary muscle group > movement pattern. Tags:
 
 ### Quad Isolation
 - Leg Extension [Machine]
-- Leg Press [Machine] — +glutes (foot placement dependent)
 - Reverse Nordic Curl [BW] ◆
 
 ---
@@ -381,6 +383,7 @@ measures trunk EMG in the Copenhagen, not with the mechanistic argument.)
 ## CALVES
 - Calf Raise Machine [Machine]
 - Seated Calf Raise [Machine]
+- Single-Dumbbell Seated Calf Raise [DB] (one dumbbell and a suitable seat)
 - Donkey Calf Raise Machine [Machine] ◆
 - Cable Standing Calf Raise [Cable]
 - Dumbbell Standing Calf Raise [DB] ◆
@@ -393,9 +396,9 @@ measures trunk EMG in the Copenhagen, not with the mechanistic argument.)
 ## CORE
 
 (Core = the abdominal wall: rectus abdominis + obliques. The spinal erectors are tracked
-separately as `erectors` and are fed by hinges and back extensions — see §24. No entry here
-carries ◆: the lengthened-position principle (§5) has never been tested on any abdominal
-muscle, and its absence is deliberate, not an oversight.)
+separately as `erectors` and can receive credit from hinges and back extensions. This is a
+tracking convention, not a complete anatomical definition. No core entry currently carries
+◆; its absence is not a ranking of these exercises.)
 
 ### Flexion
 - Ab Crunch Machine [Machine]
@@ -417,12 +420,8 @@ muscle, and its absence is deliberate, not an oversight.)
 - Hollow Rocks [BW]
 - Tuck Dragon Flag [Furniture]
 
-(Hanging Knee Raise is the rung below Hanging Leg Raise, not a synonym for it —
-the knee-flexed version shortens the lever and is the entry point to hanging
-work. Escamilla et al., Phys Ther 2006;86(5):656-671 measured the "hanging
-knee-up" as top-tier for rectus abdominis in its own right, so the easier rung
-is not a throwaway. Do not collapse the two names; that erased the progression
-for a movement with 11 logged sessions.)
+(Hanging Knee Raise and Hanging Leg Raise are distinct movements. The bent-knee
+version generally shortens the lever; difficulty depends on the person and setup.)
 
 ### Anti-Extension
 - Plank [BW]
@@ -434,24 +433,9 @@ for a movement with 11 logged sessions.)
 - Body Saw [Towel]
 - Towel Rollout (Kneeling) [Towel]
 
-(Ab Wheel Rollout is the only progressable rung in this subsection — every other
-entry is a fixed-position hold whose only overload knob is time. Escamilla et
-al., Phys Ther 2006;86(5):656-671 place the rollout in the top tier for upper
-AND lower rectus abdominis and for the external oblique, and separately report
-low lumbar paraspinal EMG amplitude for it.
-
-That is an activation reading, not a spine-load reading. The study performed no
-biomechanical modelling of compressive or shear load, so it cannot support a
-claim of "low lumbar compression" — an earlier draft of this note made exactly
-that claim and it has been withdrawn. The paper's own caution points the other
-way: the top-tier exercises "were also the most effective in activating
-extraneous musculature".
-
-Device matters. Escamilla tested the Power Wheel; the companion paper (J Orthop
-Sports Phys Ther 2006;36(2):45-57) found the commercial Ab Roller no better than
-a crunch. Treat the top-tier result as Power-Wheel-specific until someone
-measures the wheel actually in use. Progress by kneeling → standing and by
-rollout distance.)
+(Anti-extension movements can be progressed through duration, leverage, range,
+control or added resistance when suitable. Acute muscle-activation measurements
+do not establish an exercise’s hypertrophy outcome or spinal loading.)
 
 ### Anti-Rotation
 - Cable Pallof Press [Cable]
@@ -463,21 +447,16 @@ rollout distance.)
 (Plate Around the World carries NO peer-reviewed EMG or intervention data — it is
 the weakest-evidenced entry in this file. Its anti-rotation classification is a
 mechanistic analogy to the Pallof press: a load orbiting the torso that the trunk
-has to resist. Treat the classification as a hypothesis, not a measurement, and
-never let it satisfy a flexion requirement.)
+has to resist. Treat the classification as a hypothesis, not a measurement.)
 
 ### Anti-Lateral-Flexion
 - Side Plank [BW]
 - Suitcase Carry [DB] — +traps, +forearms
 - Feet-Elevated Side Plank [Furniture]
 
-(Suitcase Carry is the loaded rung above Side Plank and the reason this
-subsection is not bodyweight-only. Ellestad et al., Int J Exerc Sci
-2024;17(1):480-490: contralateral external oblique 33.0% MVIC, against 34.5% for
-a plank — while the BILATERAL farmer's carry reaches only 11-14%, because the two
-loads cancel. That asymmetry is the whole mechanism, so both sides must be
-performed; one side is half the prescription. The two-handed Dumbbell Farmer Walk
-stays under FULL BODY with no core credit for exactly this reason.)
+(Suitcase Carry can provide a unilateral loaded option. When prescribing both
+sides, specify the dose for each. The tracker’s core credits are approximations,
+not a complete measure of trunk-muscle stimulus.)
 
 ### Rotation
 - Cable Woodchop (High to Low) [Cable]

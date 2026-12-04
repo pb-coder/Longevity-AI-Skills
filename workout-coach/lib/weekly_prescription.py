@@ -10,6 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from shared.exercises_database import DATABASE_PATH, _all_canonical_names
+from shared.exercise_roles import DUAL_USE_EXERCISES, catalog_excludes_work
 from shared.person_paths import weekly_plans_dir
 from shared.workout_context import equipment_context
 from tracker.atomic_io import write_text_atomic
@@ -59,7 +60,16 @@ def render_week(doc):
             if exercise.get('load_basis') == 'plates_only':
                 setup.append('plates only')
             label = exercise['name'] + (f" ({', '.join(setup)})" if setup else '')
-            lines.append(f"- {label}: " + ' /// '.join(_dose(s) for s in exercise['sets']))
+            dual_use = exercise['name'].strip().lower() in DUAL_USE_EXERCISES
+            doses = []
+            for s in exercise['sets']:
+                role = ''
+                if dual_use and s.get('warmup') is False:
+                    role = ' (working)'
+                elif dual_use and 'warmup' not in s:
+                    role = ' (role unspecified)'
+                doses.append(_dose(s) + role)
+            lines.append(f"- {label}: " + ' /// '.join(doses))
             if exercise.get('cue'):
                 lines.append(f"  — {exercise['cue']}")
         lines.append('')
@@ -159,8 +169,9 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
                 errors.append(f'{exercise_label}.name: unknown or noncanonical exercise {name!r}')
                 continue
             meta = catalog.get(name.lower(), {})
-            if meta.get('is_cardio'):
-                errors.append(f'{exercise_label}.name: cardio exercise is not a strength prescription')
+            if not historical and (meta.get('is_cardio') or meta.get('is_wellness')):
+                category = 'cardio' if meta.get('is_cardio') else 'wellness'
+                errors.append(f'{exercise_label}.name: {category} exercise is not a strength prescription')
             variant = ex.get('variant')
             for key in ('cue', 'machine', 'variant'):
                 if key in ex and not _text(ex[key], cue=key == 'cue'):
@@ -204,7 +215,8 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
                         or ('load_kg' in item and 'assistance_kg' in item)
                         or ('warmup' in item and not isinstance(item['warmup'], bool))):
                     errors.append(f'{set_label}: invalid set dose')
-                if not item.get('warmup') and not meta.get('is_warmup'):
+                if not item.get('warmup') and not catalog_excludes_work(
+                        meta, explicit_work=item.get('warmup') is False):
                     working += 1
             reference = doses.get(name)
             if not historical and reference and reference.get('load_kg') is not None:
@@ -215,7 +227,7 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
                     warnings.append(f'session {i + 1}: {name} has no comparable reference for this setup')
                 elif loads and reference['load_kg'] not in loads and reference.get('other_gym_load_kg') not in loads:
                     warnings.append(f'session {i + 1}: {name} dose differs from reference; review equipment context')
-        if not working:
+        if not historical and not working:
             errors.append(f'{label}: at least one strength working set required')
         budget = tracker.get('target_working_sets')
         if not historical and isinstance(budget, int) and working > budget + 2:
@@ -231,6 +243,71 @@ def validate_week(doc: dict, tracker: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _prescription_digest(doc: dict) -> str:
+    content = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    return hashlib.sha256(content.encode()).hexdigest()[:16]
+
+
+def _readable_history(doc: dict) -> bool:
+    """Check structural requirements of history consumers, not current coaching policy."""
+    if not isinstance(doc, dict):
+        return False
+    days = [_date(doc.get(k)) for k in ('as_of', 'week_start', 'week_end')]
+    if any(day is None or day.isoformat() != doc[key]
+           for day, key in zip(days, ('as_of', 'week_start', 'week_end'))):
+        return False
+    as_of, start, end = days
+    if (end - start).days != 6 or as_of > end:
+        return False
+    if not isinstance(doc.get('sessions'), list):
+        return False
+    ids = set()
+    for session in doc['sessions']:
+        if not isinstance(session, dict):
+            return False
+        sid, title = session.get('id'), session.get('type')
+        if not isinstance(sid, str) or not sid or sid in ids or not isinstance(title, str) or not title:
+            return False
+        ids.add(sid)
+        day = session.get('date')
+        if day is not None:
+            parsed_day = _date(day)
+            if not parsed_day or parsed_day.isoformat() != day or not start <= parsed_day <= end:
+                return False
+        if session.get('gym') is not None and not isinstance(session['gym'], str):
+            return False
+        exercises = session.get('exercises')
+        if not isinstance(exercises, list) or not exercises:
+            return False
+        for exercise in exercises:
+            if not isinstance(exercise, dict) or not isinstance(exercise.get('name'), str) or not exercise['name']:
+                return False
+            if any(exercise.get(key) is not None and not isinstance(exercise[key], str)
+                   for key in ('machine', 'variant', 'cue', 'load_basis')):
+                return False
+            sets = exercise.get('sets')
+            if not isinstance(sets, list) or not sets:
+                return False
+            for item in sets:
+                if not isinstance(item, dict):
+                    return False
+                units = [key for key in ('reps', 'seconds', 'metres') if key in item]
+                if len(units) != 1:
+                    return False
+                if 'reps' in item and not re.fullmatch(r'[1-9]\d*(?:-[1-9]\d*)?', str(item['reps'])):
+                    return False
+                if any(not _number(item[key], zero=key in ('load_kg', 'assistance_kg'))
+                       for key in ('seconds', 'metres', 'load_kg', 'assistance_kg') if key in item):
+                    return False
+                if 'warmup' in item and not isinstance(item['warmup'], bool):
+                    return False
+    return True
+
+
+_WEEK_FILENAME_PREFIX = re.compile(r'^(\d{4}-\d{2}-\d{2})-r\d+')
+_WEEK_FILENAME = re.compile(r'^(\d{4}-\d{2}-\d{2})-r(\d+)-([0-9a-f]{16})(?:[ ._-].*)?\.json$')
+
+
 def read_week_revisions(person: str) -> list[tuple[Path, dict | None]]:
     """Read authoritative envelopes once. A null record marks invalid history."""
     revisions = []
@@ -239,13 +316,72 @@ def read_week_revisions(person: str) -> list[tuple[Path, dict | None]]:
             record = json.loads(path.read_text(encoding="utf-8"))
             doc = record["prescription"]
             if (record["schema_version"] != 1 or type(record["revision"]) is not int
-                    or not all(_date(doc[k]) for k in ("as_of", "week_start", "week_end"))
-                    or not isinstance(doc["sessions"], list)):
+                    or record["revision"] < 1 or not _readable_history(doc)
+                    or record["digest"] != _prescription_digest(doc)):
                 record = None
+            elif _WEEK_FILENAME_PREFIX.match(path.name):
+                # Publisher-named records bind their envelope to the filename.
+                # Accept explicit alternate names for legacy/imported history.
+                match = _WEEK_FILENAME.fullmatch(path.name)
+                if (not match or match.group(1) != doc['week_start']
+                        or int(match.group(2)) != record['revision']
+                        or match.group(3) != record['digest']):
+                    record = None
         except (OSError, ValueError, KeyError, TypeError):
             record = None
         revisions.append((path, record))
     return revisions
+
+
+def _conflicting_revisions(revisions: list[tuple[Path, dict | None]],
+                           as_of: date | None = None) -> set[tuple[str, int]]:
+    """Find revisions with divergent records; exact copies are harmless."""
+    seen: dict[tuple[str, int], dict] = {}
+    conflicts = set()
+    for _, record in revisions:
+        if record is None:
+            continue
+        if as_of is not None and record['prescription']['as_of'] > as_of.isoformat():
+            continue
+        key = (record['prescription']['week_start'], record['revision'])
+        if key in seen and seen[key] != record:
+            conflicts.add(key)
+        else:
+            seen[key] = record
+    return conflicts
+
+
+def unambiguous_week_revisions(revisions: list[tuple[Path, dict | None]], *,
+                               as_of: date | None = None) -> list[tuple[Path, dict | None]]:
+    """Exclude divergent copies consistently from all historical consumers."""
+    conflicts = _conflicting_revisions(revisions, as_of)
+    return [(path, None if record is not None and
+             (record['prescription']['week_start'], record['revision']) in conflicts else record)
+            for path, record in revisions]
+
+
+def week_history_issues(revisions: list[tuple[Path, dict | None]], week_start: str,
+                        *, as_of: date | None = None) -> list[str]:
+    """Describe damaged or divergent history overlapping a planning week.
+
+    A damaged artifact cannot supply its own period; publisher filenames still
+    identify its seven-day range. This also protects default planning when a
+    corrupted current week no longer contributes to the selected start date.
+    """
+    selected = _date(week_start)
+
+    def overlaps(other: str) -> bool:
+        candidate = _date(other)
+        return (bool(candidate and selected and abs((candidate - selected).days) < 7)
+                or other == week_start)
+
+    issues = [f'corrupt weekly history: {path.name}' for path, record in revisions
+              if record is None and (match := _WEEK_FILENAME_PREFIX.match(path.name))
+              and overlaps(match.group(1))]
+    for week, revision in sorted(_conflicting_revisions(revisions, as_of)):
+        if overlaps(week):
+            issues.append(f'conflicting weekly history: revision {revision}')
+    return issues
 
 
 def latest_published_weeks(person: str, as_of: date, *,
@@ -253,7 +389,8 @@ def latest_published_weeks(person: str, as_of: date, *,
     """Latest revision per week known on as_of, including future weeks."""
     selected: dict[str, dict] = {}
     as_of_s = as_of.isoformat()
-    for _, record in read_week_revisions(person) if revisions is None else revisions:
+    available = read_week_revisions(person) if revisions is None else revisions
+    for _, record in unambiguous_week_revisions(available, as_of=as_of):
         if record is None or record["prescription"]["as_of"] > as_of_s:
             continue
         doc = record["prescription"]
@@ -317,7 +454,11 @@ def publish_week(person: str, doc: dict, tracker: dict, *, amend: bool = False) 
     with (folder / '.publish.lockfile').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         same_week = []
-        for path, record in read_week_revisions(person):
+        revisions = read_week_revisions(person)
+        issues = week_history_issues(revisions, window['week_start'])
+        if issues:
+            raise PublishError(issues, kind="history_conflict")
+        for path, record in unambiguous_week_revisions(revisions):
             if record is None:
                 if path.name.startswith(window['week_start'] + '-r'):
                     raise PublishError([f'corrupt weekly history: {path.name}'], kind="history_conflict")
@@ -348,8 +489,7 @@ def publish_week(person: str, doc: dict, tracker: dict, *, amend: bool = False) 
                 raise PublishError(errors)
             warnings.extend(draft_warnings)
 
-        content = json.dumps(doc, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
-        digest = hashlib.sha256(content.encode()).hexdigest()[:16]
+        digest = _prescription_digest(doc)
         rendered = render_week(doc)
         # An intentional reversion is a new revision. For guarded writes,
         # only the current revision can be an idempotent replay.

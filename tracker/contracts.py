@@ -108,6 +108,7 @@ class TrackerJSON(TypedDict, total=False):
     weekly_plan: dict[str, JsonValue] | None
     observation_coverage: dict[str, JsonValue] | None
     existing_week: dict[str, JsonValue] | None
+    prior_week: dict[str, JsonValue] | None
     exercise_fit: dict[str, JsonValue] | None
     data_source: str
     capabilities: dict[str, bool]

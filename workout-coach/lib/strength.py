@@ -38,6 +38,7 @@ from datetime import date, timedelta
 
 
 from shared.workout_context import equipment_context, equipment_limit_reached, is_partial_bar_load, partial_load
+from shared.exercise_roles import catalog_excludes_work
 from .adherence import is_isolation
 from .constants import LOAD_EQUAL_TOLERANCE_KG, REP_CEILING_RANGE, VOLUME_LANDMARKS
 from .parsing import _parse_iso_date
@@ -188,7 +189,7 @@ def session_history(rows: list[dict], catalog: dict | None = None,
         if not key:
             continue
         meta = (catalog or {}).get(key) or {}
-        if meta.get("is_warmup") or meta.get("is_cardio"):
+        if catalog_excludes_work(meta, explicit_work=r.get("set_role") == "working"):
             continue
         names.setdefault(key, (r.get("exercise") or "").strip())
         day = by.setdefault(key, {}).setdefault(
@@ -360,7 +361,7 @@ def weekly_volume_per_muscle(
         if entry is None:
             unknown_out.add(r["exercise"])
             continue
-        if entry.get("is_warmup"):
+        if catalog_excludes_work(entry, explicit_work=r.get("set_role") == "working"):
             continue
         bucket = min((today_d - d).days // 7, n_weeks - 1)
         if entry["primary"]:
@@ -450,7 +451,20 @@ def estimated_1rm(rows: list[dict],
         if complete_history and complete_history[-1].get("partial_load"):
             continue
         hist = [h for h in complete_history if not h.get("partial_load")]
-        if meta.get("equipment") not in GYM_INVARIANT_EQUIPMENT and any(
+        if "/" in (meta.get("equipment") or "") and hist:
+            from shared.workout_context import multi_equipment_setup
+            latest = hist[-1]
+            ctx = latest.get("equipment_context")
+            if multi_equipment_setup(latest):
+                eligible = {h["date"] for h in hist if h.get("equipment_context") == ctx
+                            and multi_equipment_setup(h)}
+            else:
+                # Show the most recent observation only: the implement and
+                # load convention cannot be compared to previous sessions.
+                eligible = {latest["date"]}
+            entries = [e for e in entries if e["date"] in eligible]
+            sessions_by_ex[key] = [h for h in hist if h["date"] in eligible]
+        elif meta.get("equipment") not in GYM_INVARIANT_EQUIPMENT and any(
                 h.get("equipment_context") or h.get("context_ambiguous") for h in hist):
             latest = hist[-1]
             ctx = latest.get("equipment_context")
@@ -647,7 +661,7 @@ def stale_exercises(
         entry = db.get(key)
         if entry is None:
             continue
-        if entry.get("is_warmup") or entry.get("is_cardio"):
+        if catalog_excludes_work(entry, explicit_work=r.get("set_role") == "working"):
             continue
         canonical.setdefault(key, r["exercise"])
         if r["date"] > last_seen.get(key, ""):

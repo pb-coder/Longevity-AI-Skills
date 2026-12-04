@@ -49,6 +49,7 @@ from .monthly_csv import (  # noqa: E402
     list_year_months,
 )
 from .person_paths import monthly_csv as monthly_csv_path  # noqa: E402
+from .monthly_lock import monthly_path_writer, monthly_writer  # noqa: E402
 from tracker.csv_table import write_csv_atomic  # noqa: E402
 
 # --- canonical-name source --------------------------------------------------
@@ -362,6 +363,7 @@ def _is_repless(value: str) -> bool:
 
 # --- core --------------------------------------------------------------------
 
+@monthly_path_writer
 def canonicalize_csv(path: Path, canonical: set[str],
                      dry_run: bool = False) -> dict:
     """Apply renames, clear stale notes, and backfill hold durations.
@@ -497,6 +499,7 @@ def _backfill_row_duration(row: list[str], row_no: int, report: dict) -> bool:
     return True
 
 
+@monthly_writer(create=True)
 def main(person: str, dry_run: bool = False) -> int:
     canonical = load_canonical_names(DB_MD)
     yms = list_year_months(person)

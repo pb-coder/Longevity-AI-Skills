@@ -72,7 +72,6 @@
 | Copenhagen, Copenhagen Plank | Copenhagen Plank (Short Lever) | AMBIGUOUS — defaults to the short-lever entry rung. Resolve to `Copenhagen Plank (Long Lever)` only when the input says foot or ankle on the support. Ask if unclear |
 | Sliding Curl, Towel Leg Curl, Slider Leg Curl | Sliding Leg Curl | needs a hard smooth floor; on carpet the movement does not work |
 | Hollow Rock | Hollow Rocks | — |
-| Dragon Flag | Tuck Dragon Flag | only the tuck rung is in the catalog. Revisit this row if the full Dragon Flag is ever added, or it will silently swallow the harder rung |
 | Shoulder Taps | Plank Shoulder Taps | — |
 | YTW, Y-T-W Raise, Y T W Raise, Prone YTW | Prone Y-T-W Raise | — |
 | Chair Dip, Bench Dip, Tricep Bench Dip | Chair Bench Dip | NOT the parallel-bar `Dip` — different loading, and a larger shoulder-extension range |
@@ -87,7 +86,6 @@
 | Self Resisted Lateral Raise | Self-Resisted Lateral Raise | — |
 | Bodyweight Skullcrusher, BW Skull Crusher, Bodyweight Skull Crushers | Bodyweight Skull Crusher | — |
 | Calf Raise on Edge, Single Leg Calf Raise, One Leg Calf Raise | Single-Leg Calf Raise on Edge | bodyweight off a step or book edge — NOT `Calf Raise Machine` |
-| Elevated Hip Thrust, Shoulder Elevated Hip Thrust | Elevated Single-Leg Hip Thrust | NOT `Single Leg Hip Thrust`, which is the barbell-loaded entry |
 | Assisted Nordic, Nordic Regression | Assisted Nordic Hamstring Curl | NOT `Nordic Hamstring Curl` — the assisted entry is the rung below it |
 | Bed Back Extension, Bed Edge Back Extension | Bed-Edge Back Extension | — |
 | Neck Isometrics, Self Resisted Neck | Self-Resisted Neck Isometric | — |
@@ -97,6 +95,10 @@
 | Laying stomach machine | Stomach Press Machine | — |
 
 ## Deliberately NOT aliased
+
+`Dragon Flag` does not specify the tuck variation; `Elevated Hip Thrust` and
+`Shoulder Elevated Hip Thrust` do not specify single-leg work. Ask or leave
+these names unresolved instead of silently assigning a different movement.
 
 `Bulgarian Split Squat` (bare, with no equipment word) has no alias row and must
 not be given one. The catalog now carries four variants — `Dumbbell`, `Cable`,

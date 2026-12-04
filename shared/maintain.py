@@ -40,6 +40,7 @@ if __package__ in (None, ""):
 from tracker import TrackerContext  # noqa: E402
 from tracker.csv_table import write_csv_atomic  # noqa: E402
 from .monthly_csv_schema import supported_monthly_header  # noqa: E402
+from .monthly_lock import monthly_writer  # noqa: E402
 from .monthly_csv import (  # noqa: E402
     MONTHLY_HEADERS,
     TOTAL_LABEL,
@@ -247,6 +248,7 @@ def _is_swim_session_type(apple_type) -> bool:
     return isinstance(apple_type, str) and "swimming" in apple_type.lower()
 
 
+@monthly_writer(create=True)
 def fix_distance_units(person: str, dry_run: bool = False) -> int:
     """Sweep all CSVs for the legacy meter-as-km swim distance bug.
 

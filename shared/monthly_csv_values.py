@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import sys
 from datetime import date, datetime
+from .exercise_roles import explicit_strength_exercise
 
 from .monthly_csv_schema import (
     AUTO_IMPORT_NOTE,
@@ -357,7 +358,13 @@ def _classify_session_rows(rows: list[dict]) -> tuple[list[str], bool]:
     for rd in rows:
         kg_v = _to_num(rd.get("kg"))
         reps_v = _to_num(rd.get("reps"))
-        if kg_v * reps_v > 0:
+        duration = _parse_duration_minutes(rd.get("duration")) or 0
+        explicit_work = (rd.get("set_role") == "working"
+                         and (reps_v > 0 or duration > 0 or _to_num(rd.get("distance")) > 0)
+                         and not _is_auto_imported(rd)
+                         and explicit_strength_exercise(rd.get("exercise")))
+        legacy_loaded = (rd.get("set_role") != "working" and kg_v * reps_v > 0)
+        if rd.get("set_role") != "warmup" and (legacy_loaded or explicit_work):
             kinds.append("strength")
             continue
         dist_v = _to_num(rd.get("distance"))

@@ -37,3 +37,13 @@ def equipment_context(row: dict) -> tuple[str, str] | None:
     gym = str(row.get("gym") or "").strip().casefold()
     machine = str(row.get("machine") or "").strip().casefold()
     return (gym, machine) if gym or machine else None
+
+
+def multi_equipment_setup(session: dict) -> str | None:
+    """Return a definite free-weight setup only when its recorded identity is complete."""
+    context = session.get("equipment_context")
+    if (session.get("context_ambiguous") or not isinstance(context, (list, tuple))
+            or len(context) != 2 or not context[0] or not isinstance(context[1], str)):
+        return None
+    return {"barbell": "BB", "bb": "BB", "dumbbell pair": "DB",
+            "pair of dumbbells": "DB", "two dumbbells": "DB"}.get(context[1].strip().casefold())

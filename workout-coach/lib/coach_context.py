@@ -10,7 +10,7 @@ from datetime import date, timedelta
 # Only fields used in planning belong in this view. New report fields stay
 # out until explicitly selected, including fields with private profile details.
 _PLANNING_FIELDS = frozenset({
-    "today", "weekly_plan", "observation_coverage", "existing_week",
+    "today", "weekly_plan", "observation_coverage", "existing_week", "prior_week",
     "exercise_fit", "data_source", "capabilities", "auto_cardio_enabled",
     "monthly_sessions", "weekly_volume_per_muscle", "estimated_1rm",
     "progression_summary", "stale_exercises", "unknown_exercises", "adherence",
@@ -27,6 +27,58 @@ _PLANNING_FIELDS = frozenset({
     "target_working_sets", "session_time_model", "hr_recovery", "acwr",
     "sleep_regularity",
 })
+
+
+# The legacy ledger measures matches in a potentially incomplete log. Its
+# original names imply attendance or refusal, which cannot be inferred. Keep
+# numeric observations while naming this model-facing projection precisely.
+_LOG_LABELS = {
+    "sessions_performed": "sessions_matched_to_logs",
+    "workouts_never_done": "workout_indices_without_log_match",
+    "missed_sessions": "sessions_without_log_match",
+    "sessions_missed": "windows_without_session_log_match",
+    "missed_workouts": "workouts_without_log_match",
+    "missed": "unmatched",
+    "sets_performed": "logged_sets_for_planned_exercises",
+    "performed_sets": "logged_sets_for_exercise",
+    "ever_logged": "seen_in_loaded_logs",
+    "consecutive_unperformed": "consecutive_windows_without_logged_sets",
+    "prescriptions_tested": "windows_with_session_log_match",
+    "tested_count": "windows_with_session_log_match",
+    "tested": "session_log_matched",
+    "tested_prescribed_sets": "sets_prescribed_in_matched_sessions",
+    "sets_prescribed_tested": "sets_prescribed_in_matched_sessions",
+    "completion_rate": "logged_set_match_rate",
+    "tested_completion_rate": "matched_sessions_logged_set_rate",
+    "closed_completion_rate": "closed_logged_set_match_rate",
+    "isolation_completion_rate": "isolation_logged_set_match_rate",
+    "compound_completion_rate": "compound_logged_set_match_rate",
+    "benched": "exercise_review_candidates",
+    "bench_blocked": "exercise_review_candidates_limited_coverage",
+    "never_performed": "not_logged_in_matched_sessions",
+    "substitutions": "possible_substitutions",
+}
+
+
+def _log_observations(value):
+    if isinstance(value, list):
+        return [_log_observations(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {}
+    for key, item in value.items():
+        if key == "bench_prompt":
+            if isinstance(item, dict):
+                result["exercise_review_prompt"] = {
+                    k: item[k] for k in ("exercise", "n_awaiting_answer") if k in item
+                }
+            continue
+        if key == "reason" and "disposition" in value and "exercise" in value:
+            continue  # The legacy reason asserts an omission as a fact.
+        if key == "blocked_reason":
+            continue  # Legacy fixed route floors are not mandatory.
+        result[_LOG_LABELS.get(key, key)] = _log_observations(item)
+    return result
 
 
 def _flat_slots_cover_sessions(block: dict) -> bool:
@@ -54,14 +106,47 @@ def coach_context(snapshot: dict) -> dict:
     if isinstance(weekly, dict):
         existing = result.get("existing_week") or {}
         result["weekly_plan"] = {**weekly, "observed_revision": existing.get("revision", 0)}
+    adherence = result.get("adherence")
+    if isinstance(adherence, dict):
+        result["adherence"] = {
+            **_log_observations(adherence),
+            "interpretation": (
+                "Counts and rates compare prescriptions with available logs; "
+                "matching can be uncertain and logs can be incomplete. An unmatched "
+                "session or set is not proof of a missed workout, refusal, or "
+                "substitution. Confirm before changing exercise selection."
+            ),
+        }
     rotation = result.get("rotation_candidates")
     if isinstance(rotation, dict):
         result["rotation_candidates"] = {
             key: value for key, value in rotation.items() if key != "derivation"
         }
     block = result.get("block")
-    if isinstance(block, dict) and _flat_slots_cover_sessions(block):
-        result["block"] = {key: value for key, value in block.items() if key != "sessions"}
+    if isinstance(block, dict):
+        # These fields encode legacy mandatory core/deload rules and an old
+        # publication command, not instructions for the weekly coach. The
+        # underlying cadence observations remain available as review prompts.
+        omitted = {"core_spec", "persist_with", "deload_prescribed", "deload_reason", "deload_source"}
+        if _flat_slots_cover_sessions(block):
+            omitted.add("sessions")
+        result["block"] = {key: value for key, value in block.items() if key not in omitted}
+        if "pending_reconciliation" in result["block"]:
+            result["block"]["possible_exercise_substitutions"] = result["block"].pop("pending_reconciliation")
+        for field in ("slots",):
+            if isinstance(result["block"].get(field), list):
+                result["block"][field] = [
+                    {("possibly_performed_instead" if k == "performed_instead" else k): v
+                     for k, v in slot.items()} if isinstance(slot, dict) else slot
+                    for slot in result["block"][field]
+                ]
+        if isinstance(result["block"].get("sessions"), dict):
+            result["block"]["sessions"] = {
+                key: [{("possibly_performed_instead" if k == "performed_instead" else k): v
+                       for k, v in slot.items()} if isinstance(slot, dict) else slot
+                      for slot in entries] if isinstance(entries, list) else entries
+                for key, entries in result["block"]["sessions"].items()
+            }
     sessions = result.get("monthly_sessions")
     try:
         as_of = date.fromisoformat(result["today"])

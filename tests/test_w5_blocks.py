@@ -466,15 +466,15 @@ class ReconcileBlockTests(unittest.TestCase):
         ]})
         rows = [
             _set("2026-07-03", "Barbell Back Squat", 90, 8),
-            _set("2026-07-03", "Leg Press", 200, 12),
+            _set("2026-07-03", "Reverse Nordic Curl", 0, 12),
         ]
         out, changes = reconcile_block_with_logs(
             b, rows, _DB, _CATALOG, date(2026, 7, 1), date(2026, 7, 31))
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0]["planned"], "Leg Extension")
-        self.assertEqual(changes[0]["performed"], "Leg Press")
+        self.assertEqual(changes[0]["performed"], "Reverse Nordic Curl")
         slot = out["sessions"]["lower_a"][1]
-        self.assertEqual(slot["exercise"], "Leg Press")
+        self.assertEqual(slot["exercise"], "Reverse Nordic Curl")
         self.assertEqual(slot["substituted_from"], "Leg Extension")
         # The input must not be mutated: the read path emits these as a
         # proposal, it does not rewrite the artifact.

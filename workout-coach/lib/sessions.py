@@ -52,44 +52,7 @@ from datetime import date, timedelta
 from .parsing import _parse_iso_date
 
 
-# Single source of truth for warmup detection on a Notes cell.
-#
-# ``_WARMUP_MARKER_RE`` matches the structured ``(warmup)`` token the plan /
-# log writer emits — the authoritative tag.
-#
-# ``_WARMUP_WORD_RE`` matches word-bounded free-text variants ("warm-up",
-# "warm up", "warmup"). Word boundaries are the fix for the prior bare-
-# substring rule, which both let "warm-up"/"warm up" slip through (the space
-# / hyphen broke the literal "warmup" match) and could false-exclude.
-#
-# ``_WARMUP_NEGATED_RE`` guards the one phrase the bug calls out explicitly:
-# a real working set annotated "no warmup needed" must NOT be excluded just
-# because the token appears. A "no"/"without"/"skip" qualifier immediately
-# before the token negates it.
-_WARMUP_MARKER_RE = re.compile(r"\(\s*warm[\s-]?up\s*\)", re.IGNORECASE)
-_WARMUP_WORD_RE = re.compile(r"\bwarm[\s-]?up\b", re.IGNORECASE)
-_WARMUP_NEGATED_RE = re.compile(
-    r"\b(?:no|without|skip(?:ped|ping)?|don'?t|not?)\s+warm[\s-]?up\b",
-    re.IGNORECASE,
-)
-
-
-def _notes_has_warmup(notes) -> bool:
-    """True when a Notes cell flags the row as a warmup ramp set.
-
-    Detects the structured ``(warmup)`` marker and word-bounded text
-    variants ("warm-up", "warm up", "warmup"), case-insensitive. A negated
-    mention ("no warmup needed") is NOT a warmup tag and returns False —
-    that's a real working set whose note merely references warmup.
-    """
-    if not notes:
-        return False
-    s = str(notes)
-    if _WARMUP_MARKER_RE.search(s):
-        return True
-    if _WARMUP_NEGATED_RE.search(s):
-        return False
-    return bool(_WARMUP_WORD_RE.search(s))
+from shared.exercise_roles import DUAL_USE_EXERCISES, explicit_strength_exercise, notes_conflict_working, notes_has_warmup as _notes_has_warmup
 
 
 def _is_cardio_row(r: dict) -> bool:
@@ -119,7 +82,7 @@ def progression_summary(rows: list[dict], catalog: dict | None = None) -> list[d
     histories = session_history(rows, catalog)
     by_ex: dict[str, list[dict]] = {}
     for r in rows:
-        if _notes_has_warmup(r.get("notes")):
+        if not _is_working_set(r):
             continue
         if not r.get("kg") or not r.get("reps"):
             continue
@@ -132,7 +95,16 @@ def progression_summary(rows: list[dict], catalog: dict | None = None) -> list[d
             continue
         valid = {h["date"] for h in hist if not h.get("partial_load")}
         meta = (catalog or {}).get(canon_lower) or {}
-        if meta.get("equipment") not in GYM_INVARIANT_EQUIPMENT and any(
+        if "/" in (meta.get("equipment") or "") and hist:
+            from shared.workout_context import multi_equipment_setup
+            latest = hist[-1]
+            ctx = latest.get("equipment_context")
+            if multi_equipment_setup(latest):
+                valid = {h["date"] for h in hist if not h.get("partial_load")
+                         and h.get("equipment_context") == ctx and multi_equipment_setup(h)}
+            else:
+                valid = {latest["date"]}
+        elif meta.get("equipment") not in GYM_INVARIANT_EQUIPMENT and any(
                 h.get("equipment_context") or h.get("context_ambiguous") for h in hist):
             last_history = hist[-1]
             ctx = last_history.get("equipment_context")
@@ -1377,8 +1349,13 @@ def build_monthly_sessions(rows: list[dict],
         d = r.get("date")
         if not d:
             continue
-        is_strength_row = (r.get("kg") or 0) * (r.get("reps") or 0) > 0
-        is_cardio_row = _is_cardio_row(r)
+        explicit_work = (r.get("set_role") == "working" and _is_working_set(r)
+                         and explicit_strength_exercise(r.get("exercise"))
+                         and not (str(r.get("source") or "").lower().startswith(("apple", "gymkit:"))))
+        legacy_loaded = (r.get("set_role") != "working" and
+                         (r.get("kg") or 0) * (r.get("reps") or 0) > 0)
+        is_strength_row = r.get("set_role") != "warmup" and (legacy_loaded or explicit_work)
+        is_cardio_row = not explicit_work and _is_cardio_row(r)
         bucket = date_kinds.setdefault(d, {
             "has_strength": False, "has_cardio": False,
             "has_other": False,
@@ -1419,7 +1396,8 @@ def build_monthly_sessions(rows: list[dict],
                 "elevation_m": None, "elapsed":     None,
                 "avg_hr":      None, "duration_min": None,
             }
-        if bucket["has_other"] and not bucket["has_strength"] and not bucket["has_cardio"]:
+        if (bucket["has_other"] and not bucket["has_strength"]
+                and (not bucket["has_cardio"] or d in summaries)):
             by_key[(d, "other")] = {
                 "date": d,
                 "session_kind": "other",
@@ -1498,10 +1476,10 @@ def build_monthly_sessions(rows: list[dict],
         if agg["_hr_den"] > 0:
             s["avg_hr"] = agg["_hr_num"] / agg["_hr_den"]
 
-    # Pass 4: fold TOTAL-row session summaries into the strength entries
-    # (TOTAL rows are not emitted for pure cardio).
+    # Pass 4: preserve TOTAL-row observations even if a later role correction
+    # leaves only non-strength work; do not relabel that work as strength.
     for d, summary in summaries.items():
-        s = by_key.get((d, "strength"))
+        s = by_key.get((d, "strength")) or by_key.get((d, "other"))
         if s is None:
             continue
         if summary.get("active_cal") is not None:
@@ -1560,7 +1538,14 @@ def _is_working_set(r: dict) -> bool:
     writes carry time to ``Duration (min)``; rows predating that rule need
     a data fix, not a code one.
     """
-    if _notes_has_warmup(r.get("notes")):
+    # These exercises have historically been recorded as warm-ups by name.
+    # A legacy unmarked row does not establish that it was working training.
+    if ((r.get("exercise") or "").strip().lower() in DUAL_USE_EXERCISES
+            and r.get("set_role") != "working"):
+        return False
+    if (r.get("set_role") == "warmup"
+            or (r.get("set_role") == "working" and notes_conflict_working(r.get("notes")))
+            or (r.get("set_role") != "working" and _notes_has_warmup(r.get("notes")))):
         return False
     reps = r.get("reps") or 0
     if reps > 0:

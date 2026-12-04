@@ -10,7 +10,6 @@ import argparse
 import json
 import sys
 from datetime import date, datetime, timedelta
-from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -354,9 +353,12 @@ def main() -> int:
     sessions_per_week = args.sessions or profile.get("strength_sessions_per_week")
     weekly = None
     existing_week = None
+    prior_week = None
     revisions = None
     if args.weekly:
-        from workout_coach.lib.weekly_prescription import latest_published_weeks, read_week_revisions
+        from workout_coach.lib.weekly_prescription import (
+            latest_published_weeks, read_week_revisions, week_history_issues,
+        )
 
         revisions = read_week_revisions(person)
         published = latest_published_weeks(person, today_d, revisions=revisions)
@@ -370,8 +372,19 @@ def main() -> int:
             print(f"read_tracker: error: {exc}", file=sys.stderr)
             return 2
         weekly["person"] = person
+        history_issues = week_history_issues(revisions, weekly["week_start"], as_of=today_d)
+        if history_issues:
+            weekly["history_issues"] = history_issues
         existing_week = next((record for record in published
                               if record["prescription"]["week_start"] == weekly["week_start"]), None)
+        # A previous published week is distinct from the period being edited.
+        # Include only a period ending before the requested week and started
+        # by the review date; a pre-published future week is not history.
+        previous = [record for record in published
+                    if record["prescription"]["week_start"] <= today_d.isoformat()
+                    and record["prescription"]["week_end"] < weekly["week_start"]]
+        prior_week = max(previous, key=lambda record: record["prescription"]["week_start"],
+                         default=None)
         if existing_week is not None and args.sessions is None and args.training_days is None:
             weekly["session_count"] = len(existing_week["prescription"]["sessions"])
         sessions_per_week = weekly["session_count"]
@@ -469,14 +482,10 @@ def main() -> int:
     block_adherence = adherence
     rotation_excluded = retired | unavailable_movements(person)
     if weekly is not None:
-        swaps = (
-            {"exercise": swap["prescribed"], "date": swap["date"], "outcome": "swapped"}
-            for swap in (adherence or {}).get("substitutions") or []
-        )
         try:
             fit = exercise_fit_summary(
                 person, weekly["week_start"], weekly["week_end"],
-                history=chain((row for row in rows if _is_working_set(row)), swaps),
+                history=(row for row in rows if _is_working_set(row)),
                 as_of=today_d,
             )
         except ValueError as exc:
@@ -502,6 +511,7 @@ def main() -> int:
         person, rows, db, catalog, today_d, deloads,
         adherence=block_adherence, e1rm=e1rm, plans=plans_parsed,
         block_as_of=today_d if weekly is not None else None,
+        weekly_revisions=revisions if weekly is not None else None,
     )
     # Starting loads for movements with no history. Until this existed the
     # payload named only the ~46 exercises already logged, and the active
@@ -865,6 +875,7 @@ def main() -> int:
         "weekly_plan": weekly,
         "observation_coverage": week_coverage,
         "existing_week": existing_week,
+        "prior_week": prior_week,
         "exercise_fit": fit,
         "data_source": data_source,
         "capabilities": capabilities,
@@ -944,13 +955,19 @@ def main() -> int:
     if args.for_coach:
         from workout_coach.lib.coach_context import coach_context
         out = coach_context(out)
+    compact = _compact(out)
+    # Published envelopes are authoritative data, not prose: deleting a
+    # null from their prescription changes its digest and breaks revisions.
+    for key in ("existing_week", "prior_week"):
+        if isinstance(out.get(key), dict):
+            compact[key] = out[key]
     if args.pretty:
-        json.dump(_compact(out), sys.stdout, ensure_ascii=False, indent=2)
+        json.dump(compact, sys.stdout, ensure_ascii=False, indent=2)
     else:
         # Compact form: no whitespace between separators. Saves ~20% of
         # bytes vs indent=2 for an LLM consumer that doesn't render the
         # whitespace anyway.
-        json.dump(_compact(out), sys.stdout, ensure_ascii=False,
+        json.dump(compact, sys.stdout, ensure_ascii=False,
                   separators=(",", ":"))
     return 0
 

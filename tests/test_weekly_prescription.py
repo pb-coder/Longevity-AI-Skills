@@ -72,6 +72,21 @@ class WeeklyTests(unittest.TestCase):
         self.assertEqual(failure.exception.kind, 'validation')
         self.assertEqual(failure.exception.issues, ['sessions[0].exercises[0].sets[1]: invalid set dose'])
 
+    def test_priority_isolation_first_and_arms_last_keep_authored_order(self):
+        # A person's priorities can justify either position. Publication must
+        # neither reject the session nor silently reorder it compound-first.
+        names = ['Cable Lateral Raise', 'Flat Barbell Bench Press', 'Dumbbell Bicep Curl']
+        self.doc['sessions'][0]['exercises'] = [
+            {'name': name, 'sets': [{'reps': 8}]} for name in names
+        ]
+        self.assertEqual(validate_week(self.doc, self.tracker)[0], [])
+        result = publish_week('Person', self.doc, self.tracker)
+        markdown = Path(result['workout_md_path']).read_text()
+        self.assertEqual([line.split(':', 1)[0][2:] for line in markdown.splitlines()
+                          if line.startswith('- ')], names)
+        record = json.loads(Path(result['prescription_path']).read_text())
+        self.assertEqual([exercise['name'] for exercise in record['prescription']['sessions'][0]['exercises']], names)
+
     def test_replay_future_and_projection(self):
         result = publish_week('Person',self.doc,self.tracker)
         self.assertEqual(result,publish_week('Person',self.doc,self.tracker))
@@ -196,6 +211,58 @@ class WeeklyTests(unittest.TestCase):
         weeks = latest_published_weeks('Person', date(2026,11,19))
         self.assertEqual(len(weeks), 1)
         self.assertEqual(load_plans('Person', date(2026,11,23))[0]['parse_errors'], [])
+
+    def test_corrupt_envelope_is_rejected_for_publication(self):
+        from workout_coach.lib.weekly_prescription import read_week_revisions
+        result = publish_week('Person', self.doc, self.tracker)
+        path = Path(result['prescription_path'])
+        original = json.loads(path.read_text())
+        for mutation in ('missing_digest', 'mismatched_digest', 'missing_session_id', 'null_session', 'invalid_set'):
+            with self.subTest(mutation=mutation):
+                record = copy.deepcopy(original)
+                if mutation == 'missing_digest':
+                    del record['digest']
+                elif mutation == 'mismatched_digest':
+                    record['digest'] = '0000000000000000'
+                else:
+                    if mutation == 'missing_session_id':
+                        del record['prescription']['sessions'][0]['id']
+                    elif mutation == 'null_session':
+                        record['prescription']['sessions'] = [None]
+                    else:
+                        record['prescription']['sessions'][0]['exercises'][0]['sets'][0]['load_kg'] = []
+                    # Check structure independently of digest validation.
+                    from workout_coach.lib.weekly_prescription import _prescription_digest
+                    record['digest'] = _prescription_digest(record['prescription'])
+                path.write_text(json.dumps(record))
+                self.assertIsNone(read_week_revisions('Person')[0][1])
+                with self.assertRaises(PublishError) as failure:
+                    publish_week('Person', self.doc, self.tracker)
+                self.assertEqual(failure.exception.kind, 'history_conflict')
+
+    def test_corrupt_newer_revision_falls_back_and_unrelated_corruption_warns(self):
+        from workout_coach.lib.weekly_prescription import latest_published_weeks, _prescription_digest
+        first = publish_week('Person', self.doc, self.tracker)
+        changed = copy.deepcopy(self.doc)
+        changed['sessions'][0]['goal'] = 'Changed before lifting'
+        second = publish_week('Person', changed, self.tracker)
+        second_path = Path(second['prescription_path'])
+        record = json.loads(second_path.read_text())
+        record['prescription']['sessions'] = [None]
+        record['digest'] = _prescription_digest(record['prescription'])
+        second_path.write_text(json.dumps(record))
+        weeks = latest_published_weeks('Person', date(2026, 11, 23))
+        self.assertEqual([week['revision'] for week in weeks], [first['revision']])
+        self.assertEqual(load_plans('Person', date(2026, 11, 23))[-1]['weekly_revision'], 1)
+
+        # A corrupt file for a different week warns without blocking publication.
+        second_path.unlink()
+        unrelated = second_path.parent / '2026-12-07-r0001-bad.json'
+        unrelated.write_text('{')
+        result = publish_week('Person', changed, self.tracker)
+        self.assertEqual(result['revision'], 2)
+        self.assertTrue(any('ignored corrupt unrelated weekly history' in warning
+                            for warning in result['warnings']))
 
     def test_revision_keeps_historical_slots_under_new_constraints(self):
         original = copy.deepcopy(self.doc)

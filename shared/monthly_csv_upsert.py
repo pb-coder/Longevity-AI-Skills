@@ -5,6 +5,8 @@ import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+from .exercise_roles import notes_conflict_working
+from .monthly_lock import monthly_writer
 from .monthly_csv_canonicalize import _canonicalize_rows, canonicalize_monthly_csv
 from .monthly_csv_io import _dict_to_row, _read_csv_rows, _row_to_dict, _write_csv_atomic
 from .monthly_csv_schema import (
@@ -45,6 +47,7 @@ __all__ = [
 ]
 
 # ============================================================ upsert_rows
+@monthly_writer(create=True)
 def upsert_rows(person: str, year_month: str, rows: list[dict], *,
                 replace_conflicts: bool = False, dry_run: bool = False) -> dict[str, int]:
     """Append a batch of dict-rows to the per-month CSV, then canonicalize.
@@ -79,9 +82,13 @@ def upsert_rows(person: str, year_month: str, rows: list[dict], *,
     def same(existing_row, incoming):
         if any(value(existing_row.get(k)) != value(incoming.get(k)) for k in ("reps", "kg")):
             return False
-        for field in ("notes", "distance", "duration", "pace", "avg_hr", "gym", "machine", "load_basis"):
+        for field in ("notes", "distance", "duration", "pace", "avg_hr", "gym", "machine", "load_basis", "set_role"):
             incoming_value = incoming.get(field)
-            if incoming_value is None or incoming_value == "":
+            clear_warmup_note = field == "notes" and incoming.get("clear_notes") is True and replace_conflicts
+            if clear_warmup_note:
+                incoming_value = ""
+            clear_role = field == "set_role" and incoming_value == "" and replace_conflicts
+            if incoming_value is None or (incoming_value == "" and not clear_warmup_note and not clear_role):
                 continue
             old_value = existing_row.get(field)
             if field == "duration":
@@ -101,6 +108,16 @@ def upsert_rows(person: str, year_month: str, rows: list[dict], *,
         index.setdefault(key, []).append(i)
         exercise_sets.setdefault((key[0], key[2], key[3]), []).append(i)
     for r in rows:
+        if r.get("set_role") not in (None, "", "working", "warmup"):
+            raise ValueError("set_role must be working or warmup")
+        if (r.get("clear_notes") is not None and type(r.get("clear_notes")) is not bool) or (r.get("clear_notes") is True and r.get("notes") not in (None, "")):
+            raise ValueError("clear_notes must be a boolean and cannot accompany a replacement note")
+        if r.get("clear_notes") is True and not replace_conflicts:
+            result["conflicts"] += 1
+            continue
+        if r.get("set_role") == "working" and notes_conflict_working(r.get("notes")):
+            result["conflicts"] += 1
+            continue
         key = identity(r)
         indices = index.get(key, [])
         # Exercise numbers can change during canonicalization. A partial
@@ -108,6 +125,9 @@ def upsert_rows(person: str, year_month: str, rows: list[dict], *,
         # Without an exact identity, changed data is ambiguous and is not
         # eligible for automatic replacement.
         if not indices:
+            if r.get("clear_notes") is True:
+                result["conflicts"] += 1
+                continue
             alternate = exercise_sets.get((key[0], key[2], key[3]), [])
             if alternate:
                 if len(alternate) == 1 and same(decoded[alternate[0]], r):
@@ -129,10 +149,17 @@ def upsert_rows(person: str, year_month: str, rows: list[dict], *,
             # manual row. Preserve fields the correction did not provide.
             if (replace_conflicts and len(indices) == 1
                     and str(matches[0].get("source") or "manual").lower().split("@", 1)[0] == "manual"):
-                updated = matches[0]
-                for field in ("reps", "kg", "notes", "distance", "duration", "pace", "avg_hr", "gym", "machine", "load_basis"):
+                updated = dict(matches[0])
+                for field in ("reps", "kg", "notes", "distance", "duration", "pace", "avg_hr", "gym", "machine", "load_basis", "set_role"):
+                    if field == "notes" and r.get("notes") == "":
+                        continue
                     if r.get(field) is not None:
                         updated[field] = r[field]
+                if r.get("clear_notes") is True:
+                    updated["notes"] = None
+                if updated.get("set_role") == "working" and notes_conflict_working(updated.get("notes")):
+                    result["conflicts"] += 1
+                    continue
                 out[indices[0]] = _dict_to_row(updated)
                 decoded[indices[0]] = _row_to_dict(out[indices[0]])
                 result["replaced"] += 1
@@ -151,6 +178,7 @@ def upsert_rows(person: str, year_month: str, rows: list[dict], *,
 
 
 # ============================================================ upsert cardio
+@monthly_writer(create=True)
 def upsert_monthly_cardio(person: str,
                           rows: list[dict],
                           allow_past_months: bool = False,
@@ -439,6 +467,7 @@ def upsert_monthly_cardio(person: str,
 
 
 # ============================================================ upsert strength
+@monthly_writer(create=True)
 def upsert_monthly_strength_session(person: str,
                                     sessions: list[dict],
                                     today_d: date | None = None,

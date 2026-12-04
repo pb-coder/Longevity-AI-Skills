@@ -42,6 +42,7 @@ from pathlib import Path
 import re
 
 from shared.workout_context import partial_load
+from shared.exercise_roles import DUAL_USE_EXERCISES
 
 from .constants import (
     DELOAD_MARKER,
@@ -174,6 +175,7 @@ def extract_rows(person: str, months_back: int, today_d: date, *,
                 "notes": (str(notes).strip() if notes else None),
                 "gym": rd.get("gym"), "machine": rd.get("machine"),
                 "load_basis": "plates_only" if partial else rd.get("load_basis"),
+                "set_role": rd.get("set_role"),
                 "distance_km": parse_distance_km(distance) if distance else None,
                 "duration_min": parse_duration_minutes(duration) if duration else None,
                 "pace": str(pace).strip() if pace else None,
@@ -315,6 +317,7 @@ _BULLET_RE = re.compile(
     r"(?:\s*—\s*(?P<syn>[^◆(]+?))?"                 # synergist list after em-dash
     r"(?P<leng>\s*◆)?"                              # optional lengthened flag
     r"(?:\s*\((?P<note>[^)]+)\))?"                  # optional parenthetical note
+    r"(?P<post_leng>\s*◆)?"                         # marker may follow note
     r"\s*$"
 )
 
@@ -406,7 +409,7 @@ def _load_exercises_db_cached(path_str: str, _mtime_ns: int, _size: int) -> dict
             continue
 
         equip = (m.group("equip") or "").strip() or None
-        lengthened = m.group("leng") is not None
+        lengthened = bool(m.group("leng") or m.group("post_leng"))
         note = m.group("note")
         raw_syn = m.group("syn") or ""
 
@@ -431,6 +434,10 @@ def _load_exercises_db_cached(path_str: str, _mtime_ns: int, _size: int) -> dict
             or section_primary
         )
 
+        dual_use = DUAL_USE_EXERCISES.get(name.lower()) if section == "WARMUP" else None
+        if dual_use:
+            primary, synergists = dual_use[0], list(dual_use[1])
+
         db[name.lower()] = {
             "primary": primary,
             "synergists": synergists,
@@ -438,6 +445,8 @@ def _load_exercises_db_cached(path_str: str, _mtime_ns: int, _size: int) -> dict
             "equipment": equip,
             "is_warmup": section == "WARMUP",
             "is_cardio": section == "CARDIO",
+            "is_wellness": section == "WELLNESS",
+            "is_dual_use": bool(dual_use),
         }
     return db
 

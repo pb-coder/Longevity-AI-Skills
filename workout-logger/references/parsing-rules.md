@@ -14,6 +14,7 @@ applies to a pasted `Recovery:` line.
 
 - **#**: One number per exercise. All sets of the same exercise share the number.
 - **Set**: 1, 2, 3... per exercise
+- **Set role**: Use `set_role: "working"` or `"warmup"` only for an explicitly described role. Leave it absent if unknown. An explicit warm-up label conflicts with a working role and is rejected. This distinguishes working sets of `Bodyweight Squat` and `Glute Bridge` without changing earlier records. To remove an existing note only when the user explicitly requests it, send `clear_notes: true` on the corrected row with `--replace-conflicts`; blank notes alone do not erase existing text.
 - **kg**: 0 if no weight. `k` = `kg`. `lbs` or `lb` → divide by 2.205, round to nearest 0.5.
 - **Volume**: Reps × kg
 - **Reps**: 0 for carries, walks, holds, isometric positions. The duration MUST go in `duration_min` — see "Holds and carries" below. Put distance in `distance_km` when the exercise tracks distance (farmer walks, loaded carries). Use Notes only for qualitative detail like "per hand" or "beltless".

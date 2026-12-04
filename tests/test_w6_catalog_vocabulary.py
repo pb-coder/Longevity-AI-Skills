@@ -282,12 +282,13 @@ class NewCatalogEntryTests(unittest.TestCase):
     # `[Furniture]`, `[Towel]`, `[Door]` — all documented in the catalog legend.
     CATALOG_ADDED_NO_EQUIPMENT_2026_09 = 58
 
-    def test_catalog_grew_by_exactly_four(self) -> None:
+    def test_catalog_has_expected_accounted_entries(self) -> None:
         expected = (self.CATALOG_BASELINE + self.CATALOG_ADDED_HIP_THRUST
                     + self.CATALOG_ADDED_W6A
                     + self.CATALOG_ADDED_TRAPS_ROTATION
                     + self.CATALOG_ADDED_LOGGED_2026_08
-                    + self.CATALOG_ADDED_NO_EQUIPMENT_2026_09)
+                    + self.CATALOG_ADDED_NO_EQUIPMENT_2026_09
+                    + 3)  # reverse lunge, chest-supported row, seated calf raise
         actual = len(exdb._all_canonical_names())
         self.assertEqual(
             actual, expected,
@@ -295,7 +296,8 @@ class NewCatalogEntryTests(unittest.TestCase):
             f"{self.CATALOG_BASELINE} at the spec baseline (67b2d03) "
             f"+ {self.CATALOG_ADDED_HIP_THRUST} (Dumbbell Hip Thrust) "
             f"+ {self.CATALOG_ADDED_W6A} (W6a) "
-            f"+ {self.CATALOG_ADDED_NO_EQUIPMENT_2026_09} (no-equipment 2026-09). "
+            f"+ {self.CATALOG_ADDED_NO_EQUIPMENT_2026_09} (no-equipment 2026-09) "
+            f"+ 3 (targeted 2026 catalog additions). "
             f"A different number means an entry was added or removed outside "
             f"W6a's scope (spec §6 closes catalog growth) — or that Parser A "
             f"started counting something that is not an exercise. Decide "
@@ -441,7 +443,7 @@ class CatalogProseAccuracyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = _DB_PATH.read_text(encoding="utf-8")
         self.note = _note_block(self.text, "No hip-thrust variant")
-        self.wheel = _note_block(self.text, "Ab Wheel Rollout is the")
+        self.wheel = _note_block(self.text, "Anti-extension movements can be progressed")
 
     # ── the corrected hamstring figure ───────────────────────────────────
     def test_the_45_sets_per_week_figure_is_gone(self) -> None:
@@ -484,26 +486,19 @@ class CatalogProseAccuracyTests(unittest.TestCase):
         self.assertNotIn("never leaves a short", self.note)
 
     # ── F3: the ab-wheel citation ────────────────────────────────────────
-    def test_the_wheel_note_does_not_claim_low_lumbar_compression(self) -> None:
-        """Escamilla 2006 reports low lumbar PARASPINAL EMG AMPLITUDE and did
-        no spine-load modelling; "low lumbar compression" is not a finding of
-        that paper. It may only appear as the claim being withdrawn."""
+    def test_anti_extension_note_does_not_infer_spinal_load_from_emg(self) -> None:
+        """Acute activation does not establish compression or shear load."""
         self.assertNotIn("at low lumbar compression", self.wheel)
-        self.assertIn('cannot support a claim of "low lumbar compression"',
-                      self.wheel)
-        self.assertIn("low lumbar paraspinal EMG amplitude", self.wheel)
-        self.assertIn("no biomechanical modelling", self.wheel)
+        self.assertIn("do not establish", self.wheel)
+        self.assertIn("spinal loading", self.wheel)
 
-    def test_the_wheel_note_carries_the_studys_own_caution(self) -> None:
-        self.assertIn("most effective in activating extraneous musculature",
-                      self.wheel)
+    def test_anti_extension_note_does_not_equate_activation_and_growth(self) -> None:
+        self.assertIn("muscle-activation", self.wheel)
+        self.assertIn("hypertrophy outcome", self.wheel)
 
-    def test_the_wheel_note_hedges_the_device(self) -> None:
-        """The companion paper found the commercial Ab Roller no better than
-        a crunch, so the top-tier result is Power-Wheel-specific."""
-        self.assertIn("Power Wheel", self.wheel)
-        self.assertIn("36(2):45-57", self.wheel)
-        self.assertIn("Ab Roller no better than", self.wheel)
+    def test_anti_extension_movements_have_multiple_progression_options(self) -> None:
+        for option in ("duration", "leverage", "range", "control", "resistance"):
+            self.assertIn(option, self.wheel)
 
 
 def _flat(text: str) -> str:

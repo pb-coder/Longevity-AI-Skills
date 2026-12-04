@@ -1617,7 +1617,7 @@ def _primary_muscle_by_exercise() -> "dict[str, str]":
 
     return {name: meta["primary"]
             for name, meta in load_exercises_db(DATABASE_PATH).items()
-            if meta.get("primary")}
+            if meta.get("primary") and not meta.get("is_warmup")}
 
 
 def _direct_sets_by_muscle(text: str) -> "dict[str, Counter]":

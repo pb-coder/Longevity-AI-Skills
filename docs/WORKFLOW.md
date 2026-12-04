@@ -26,7 +26,19 @@ Workout Tracker/
 
 Each person's data directory has its own local Git history. Keep those histories and generated plans private. The source checkout should contain synthetic examples and fixtures only. Run the privacy check in [CLAUDE.md](../CLAUDE.md) before any push.
 
+Monthly CSV writers in this checkout serialize their read-and-write operations
+per person for cooperating processes under the same OS account and machine,
+using private local temporary lockfiles outside the synced tracker. These
+advisory locks do not coordinate other OS accounts, older software,
+manual editors, or separate machines with synced copies. They cover monthly
+CSV updates, not the subsequent Git history commits; concurrent operations
+do not guarantee one distinct Git commit per operation. Avoid concurrent
+writes from multiple synced machines and reconcile sync conflicts before
+continuing.
+
 ## Coaching a week
+
+For the intended planning process and the boundary between coaching judgment and automated checks, see [how weekly planning works](PLANNING.md).
 
 From the workspace root, read a private snapshot:
 
@@ -84,7 +96,19 @@ Use `shared/import_health_export_kit.py` for Health Export Kit JSON. The importe
 
 ## Monthly CSV schema migration
 
-Schema v2 appends three optional columns, `Gym`, `Machine`, and `Load Basis`, after the unchanged 18-column schema. Readers accept legacy 17- and 18-column rows and treat missing context as unknown. A touched month is rewritten atomically in v2 on its next successful update or maintenance pass; there is no automatic bulk migration or invented historical metadata. Back up data and keep its history before an explicit maintenance migration. Rollback to software predating v2 requires restoring a pre-migration backup: old writers can drop new fields.
+Schema v3 appends optional `Set Role` (`working` or `warmup`) after the v2
+columns. A blank is unknown, not an inferred role. Existing 17-, 18- and
+21-column rows remain readable and are not bulk rewritten; a touched month
+is written in the current format. Rolling back to a writer that predates v3
+requires restoring a pre-migration backup because it can discard the new field.
+First retain a separate current v3 copy: restoring an older backup loses any
+entries made since that backup and is not an automatic merge.
+For `Bodyweight Squat` and `Glute Bridge`, only an explicitly logged `working`
+role overrides their historical warm-up classification. Weekly prescriptions
+mark their intended working sets with `warmup: false`. Other users' past
+unmarked rows are never retrospectively classified.
+
+Schema v2 added the optional `Gym`, `Machine`, and `Load Basis` columns after the unchanged 18-column schema. Missing context remains unknown. Back up data and keep its history before an explicit maintenance migration; older writers can drop fields they do not recognize.
 
 For each set, `gym` and `machine` are explicit labels; `load_basis` is `total` or `plates_only`. Blank means unknown and retains legacy interpretation. Partial-bar figures are never used as total load for progression or e1RM. When named machine contexts exist, only a fully specified matching gym and machine are comparable; mixed or incomplete contexts cannot progress automatically. Replays with changed metadata are conflicts unless explicitly corrected.
 
@@ -98,7 +122,7 @@ The preview reports import conflicts for every entry, including conflicts create
 
 HTML dashboards and `render_dashboard.py` are retired; there is no HTML output or report-rendering command. Use the saved assessment JSON and workout markdown. The former HTML-only options and `Assessment:` links are unsupported.
 
-Thermal (sauna/cold) and light-therapy tracking, adherence analytics, suggestion inputs, and plan placeholders are retired. `thermal` and `light_therapy` logger payload keys are unsupported. Existing private CSVs and old generated reports are left untouched; they are not current coaching inputs. General longevity research remains available without claims of live modality tracking.
+Thermal (sauna/cold) and light-therapy tracking, suggestion inputs, and plan placeholders are retired. `thermal` and `light_therapy` logger payload keys are unsupported. Existing private CSVs and old generated reports are left untouched; they are not current coaching inputs. General longevity research remains available without claims of live modality tracking. Weekly plan adherence remains part of the current coaching workflow.
 
 The unused coach JSON outputs `tier_history`, `bodyweight_weekly`, and `week_over_week` are retired. Use the current session recommendation, bodyweight trend, and existing aggregate inputs. The unused public swim-lap writer `upsert_swim_laps` is retired; historical lap readers remain supported and imported swim aggregates continue unchanged.
 

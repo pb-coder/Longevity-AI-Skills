@@ -515,11 +515,14 @@ def build_next_dose(rows: list[dict], catalog: dict, plans: list[dict],
                   for p in plans if p["plan_date"] < today_s]
     block_slots: dict[str, dict] = {}
     block_names: dict[str, str] = {}
+    explicit_block_work: set[str] = set()
     for s in (block or {}).get("slots") or []:
         k = (s.get("exercise") or "").strip().lower()
         if k:
             block_slots[k] = s.get("dose") or {}
             block_names[k] = s["exercise"].strip()
+            if s.get("explicit_work") is True:
+                explicit_block_work.add(k)
 
     # Every lift worked inside the history window, plus the block's slots. A
     # lapsed lift is a re-entry with a load to come back to, not a gap the
@@ -530,7 +533,7 @@ def build_next_dose(rows: list[dict], catalog: dict, plans: list[dict],
     uncovered: list[dict] = []
     for key in sorted(keys):
         meta = catalog.get(key) or {}
-        if meta.get("is_warmup") or meta.get("is_cardio"):
+        if (meta.get("is_warmup") and not (meta.get("is_dual_use") and (key in history or key in explicit_block_work))) or meta.get("is_cardio") or meta.get("is_wellness"):
             continue
         full = history.get(key) or []
         sessions = [s for s in full if s["date"] not in deload_set
@@ -579,6 +582,29 @@ def build_next_dose(rows: list[dict], catalog: dict, plans: list[dict],
                           f"range with 2-3 reps in reserve"),
             })
             continue
+
+        # A generic catalog name can describe more than one free-weight
+        # setup. The name alone cannot tell whether logged kilograms mean a
+        # barbell or a pair of dumbbells. Only a specific, consistently
+        # recorded setup makes the usual same-context comparison meaningful.
+        equipment = meta.get("equipment")
+        if equipment and "/" in equipment:
+            from shared.workout_context import multi_equipment_setup
+            setup_class = multi_equipment_setup(full[-1])
+            if not setup_class:
+                observed = sessions[-1]
+                entry = {"exercise": name, "load_kg": None, "rep_range": None,
+                         "action": "hold", "basis": (
+                             "The exercise can use different equipment, but the "
+                             "recorded setup is not specific enough to compare "
+                             "loads. Confirm the setup before progressing.")}
+                if observed.get("top_load_kg") is not None:
+                    last_load, last_reps = _working_load(observed)
+                    entry.update(last=f"{observed['date']}: {'/'.join(str(r) for r in last_reps)} reps at {last_load:g}kg",
+                                 last_load_kg=last_load, last_reps=list(last_reps))
+                entries.append(entry)
+                continue
+            equipment = setup_class
 
         # A structured machine context is comparable only to the exact same
         # gym and machine. Never merge unknown identity with a named one.
@@ -645,10 +671,10 @@ def build_next_dose(rows: list[dict], catalog: dict, plans: list[dict],
              if x["date"] not in deload_set and not x.get("partial_load")
              and (not has_structured or (x.get("equipment_context") == current_context
                                          and not x.get("context_ambiguous")))],
-            equipment_increment_kg(meta.get("equipment"), key),
+            equipment_increment_kg(equipment, key),
             since=(None if has_structured or meta.get("equipment") in GYM_INVARIANT_EQUIPMENT
                    else gym_since),
-            is_noise=lambda jump, start, _e=meta.get("equipment"), _k=key:
+            is_noise=lambda jump, start, _e=equipment, _k=key:
                 is_reweigh_jump(jump, start, _e, _k))
         done = f"{'/'.join(str(r) for r in reps)} reps at {load:g}kg"
         sets_ok = len(reps) >= NEXT_DOSE_MIN_SETS_AT_LOAD

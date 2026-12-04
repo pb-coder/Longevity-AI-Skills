@@ -11,6 +11,8 @@ A local-first set of skills for logging workouts, planning a week of strength tr
 
 The weekly plan is saved as versioned JSON with a gym-friendly Markdown view. A session adjustment can be discussed separately. The log records what actually happened.
 
+Read [how weekly planning works](docs/PLANNING.md) for the intended process and what the checks can and cannot guarantee.
+
 ## Get started
 
 The CLI uses Python 3 and Git. Put this checkout inside a private tracker workspace, or set `WORKOUT_TRACKER_ROOT` to point to one. See the [workflow guide](docs/WORKFLOW.md) for the data layout, import commands, and optional coaching profile.

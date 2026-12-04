@@ -42,6 +42,7 @@ Row dict schema:
       "kg": 52,
       "volume": 520,
       "notes": "",
+      "set_role": "working",        # optional: working / warmup; blank means unknown
       "distance_km": null,           # optional cardio fields
       "duration_min": null,
       "pace": null,                  # string "MM:SS"
@@ -87,6 +88,7 @@ from shared.csv_store import (  # noqa: E402
 )
 from shared.data_git import commit_data  # noqa: E402
 from shared.workout_context import LOAD_BASES  # noqa: E402
+from shared.exercise_roles import notes_conflict_working  # noqa: E402
 from shared.person_paths import monthly_csv as monthly_csv_path  # noqa: E402
 
 ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -122,6 +124,8 @@ def _to_monthly_row(r: dict) -> dict:
         "kg":          r.get("kg"),
         "volume":      None,  # canonicalize computes (reps × kg)
         "notes":       r.get("notes") or None,
+        # Transient correction flag, never serialized as a CSV column.
+        "clear_notes": r.get("clear_notes") is True,
         "distance":    r.get("distance_km"),
         "duration":    r.get("duration_min"),  # MM:SS or float
         "pace":        r.get("pace"),
@@ -133,6 +137,7 @@ def _to_monthly_row(r: dict) -> dict:
         "gym":         r.get("gym"),
         "machine":     r.get("machine"),
         "load_basis":  r.get("load_basis"),
+        "set_role":    r.get("set_role"),
     }
 
 
@@ -461,6 +466,12 @@ def load_payload(source: str) -> tuple[list[dict], list[dict], dict | None, list
                 raise ValueError(f"{key} must be a string")
         if r.get("load_basis") not in (None, "") and (not isinstance(r["load_basis"], str) or r["load_basis"] not in LOAD_BASES):
             raise ValueError("load_basis must be total or plates_only")
+        if r.get("set_role") not in (None, "", "working", "warmup"):
+            raise ValueError("set_role must be working or warmup")
+        if (r.get("clear_notes") is not None and type(r.get("clear_notes")) is not bool) or (r.get("clear_notes") is True and r.get("notes") not in (None, "")):
+            raise ValueError("clear_notes must be a boolean and cannot accompany a replacement note")
+        if r.get("set_role") == "working" and notes_conflict_working(r.get("notes")):
+            raise ValueError("working set_role conflicts with warmup note")
     for e in bw:
         require_date(e, "bodyweight")
         require_number(e.get("kg"), "bodyweight kg", positive=True)

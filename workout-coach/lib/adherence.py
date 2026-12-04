@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from tracker.atomic_io import write_text_atomic
+from shared.exercise_roles import DUAL_USE_EXERCISES, catalog_excludes_work, explicitly_planned_work
 
 from .parsing import _parse_iso_date
 from .sessions import _is_working_set
@@ -300,7 +301,7 @@ def session_content_regions(slots, db: dict | None = None) -> dict:
         if meta is None:
             unclassified.append(name)
             continue
-        if meta.get("is_warmup") or meta.get("is_cardio"):
+        if catalog_excludes_work(meta, explicit_work=explicitly_planned_work(slot)):
             neutral += sets
             continue
         primary = (meta.get("primary") or "").strip().lower()
@@ -781,7 +782,9 @@ def _weekly_slot(exercise: dict, position: int, gym: str | None) -> dict:
     for item in exercise["sets"]:
         low, _, high = str(item.get("reps", "")).partition("-")
         items.append({
-            "sets": 1, "is_warmup": item.get("warmup", False),
+            "sets": 1, "is_warmup": (item.get("warmup") is not False
+                                     if exercise["name"].lower() in DUAL_USE_EXERCISES
+                                     else item.get("warmup", False)),
             "load_kg": item.get("load_kg") if comparable else None,
             "rep_lo": int(low) if low else None, "rep_hi": int(high or low) if low else None,
             "seconds": item.get("seconds"), "metres": item.get("metres"),
@@ -817,11 +820,12 @@ def load_plans(person: str, today_d: date, limit: int | None = None,
                         "parse_notes": []})
     # Weekly JSON is the authority. Select newest candidates before adapting
     # their sets, while still trying older revisions when a candidate is corrupt.
-    from .weekly_prescription import read_week_revisions
+    from .weekly_prescription import read_week_revisions, unambiguous_week_revisions
 
     candidates = [(plan["plan_date"], 0, plan, None) for plan in out]
     today_s = today_d.isoformat()
-    for _, record in read_week_revisions(person) if revisions is None else revisions:
+    available = read_week_revisions(person) if revisions is None else revisions
+    for _, record in unambiguous_week_revisions(available, as_of=today_d):
         if record is None:
             continue
         doc = record["prescription"]
@@ -946,7 +950,7 @@ def _logged_working_sets(rows: list[dict], db: dict,
         if d is None or d < start or d >= end:
             continue
         entry = db.get((r.get("exercise") or "").strip().lower())
-        if entry and (entry.get("is_warmup") or entry.get("is_cardio")):
+        if entry and catalog_excludes_work(entry, explicit_work=r.get("set_role") == "working"):
             continue
         by_date.setdefault(r["date"], []).append(r)
     return by_date
@@ -1123,7 +1127,7 @@ def reconcile_plan(plan: dict, start: date, end: date, rows: list[dict],
             # denominator (and, once performed, the numerator) with work
             # nobody is measuring.
             cat = db.get(key) or {}
-            if cat.get("is_warmup") or cat.get("is_cardio"):
+            if catalog_excludes_work(cat, explicit_work=explicitly_planned_work(s)):
                 continue
             agg = prescribed.setdefault(key, {
                 "name": s["exercise"].strip(), "prescribed_sets": 0,
@@ -1470,15 +1474,19 @@ def _available_routes(catalog: dict | None, rows: list[dict],
     by_muscle: dict[str, set[str]] = {}
     by_category: dict[str, set[str]] = {}
     keys: set[str] = set()
+    explicit_keys: set[str] = set()
     for r in rows:
         if not _is_working_set(r):
             continue
         keys.add((r.get("exercise") or "").strip().lower())
+        if r.get("set_role") == "working":
+            explicit_keys.add((r.get("exercise") or "").strip().lower())
     keys.update(e["name"].strip().lower() for e in latest["per_exercise"])
+    explicit_keys.update(e["name"].strip().lower() for e in latest["per_exercise"])
     keys -= (retired or set())
     for key in keys:
         meta = (catalog or {}).get(key)
-        if meta is None or meta.get("is_warmup") or meta.get("is_cardio"):
+        if meta is None or catalog_excludes_work(meta, explicit_work=key in explicit_keys):
             continue
         if meta.get("primary"):
             by_muscle.setdefault(meta["primary"], set()).add(key)
@@ -1653,6 +1661,8 @@ def build_adherence(person: str, rows: list[dict], db: dict, today_d: date,
     if not plans:
         return None
     windows = plan_windows(plans, today_d)
+    if not windows:
+        return None
     reconciled = [reconcile_plan(p, s, e, rows, db, catalog)
                   for p, s, e in windows]
     latest = reconciled[-1]
@@ -1676,6 +1686,8 @@ def build_adherence(person: str, rows: list[dict], db: dict, today_d: date,
         if not _is_working_set(r):
             continue
         k = (r.get("exercise") or "").strip().lower()
+        if catalog_excludes_work(db.get(k) or {}, explicit_work=r.get("set_role") == "working"):
+            continue
         if r.get("date") and r["date"] > ever_logged.get(k, ""):
             ever_logged[k] = r["date"]
 
@@ -1939,7 +1951,7 @@ def plan_doses(plan: dict, db: dict | None = None) -> dict[str, dict]:
                 continue
             key = s["exercise"].strip().lower()
             cat = (db or {}).get(key) or {}
-            if cat.get("is_warmup") or cat.get("is_cardio"):
+            if catalog_excludes_work(cat, explicit_work=explicitly_planned_work(s)):
                 continue
             cur = best.get(key)
             if cur is None or (

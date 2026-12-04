@@ -48,10 +48,12 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from datetime import date, timedelta
 from pathlib import Path
 
 from tracker.atomic_io import write_text_atomic
+from shared.exercise_roles import DUAL_USE_EXERCISES, catalog_excludes_work, explicitly_planned_work
 
 # ``session_key`` / ``session_type_from_title`` are defined in
 # ``adherence`` because they parse a PLAN HEADING, which is that
@@ -65,6 +67,7 @@ from .adherence import (
     session_key,
     session_type_from_content,
     session_type_from_title,
+    weekly_plan_for_history,
 )
 from .constants import (
     CORE_WEEK_SPEC,
@@ -213,18 +216,25 @@ def load_pattern_catalog(db: dict | None = None) -> dict[str, dict]:
                 else:
                     is_compound = None
                 meta = (db or {}).get(key) or {}
+                dual = DUAL_USE_EXERCISES.get(key) if meta.get("is_dual_use") else None
+                effective_muscle = dual[0].upper() if dual else muscle
+                effective_section = dual[2] if dual else sect
+                if dual:
+                    is_compound = True
                 if is_compound is None and muscle != "CORE":
                     is_compound = bool(meta.get("synergists")) or None
                 out[key] = {
                     "name":        name,
-                    "muscle":      muscle,
-                    "section":     sect,
-                    "pattern":     f"{muscle}/{sect}" if sect else muscle,
+                    "muscle":      effective_muscle,
+                    "section":     effective_section,
+                    "pattern":     f"{effective_muscle}/{effective_section}" if effective_section else effective_muscle,
                     "equipment":   meta.get("equipment"),
                     "primary":     meta.get("primary"),
                     "is_compound": is_compound,
                     "is_warmup":   meta.get("is_warmup", muscle == "WARMUP"),
                     "is_cardio":   meta.get("is_cardio", muscle == "CARDIO"),
+                    "is_wellness": meta.get("is_wellness", muscle == "WELLNESS"),
+                    "is_dual_use": meta.get("is_dual_use", False),
                 }
     return out
 
@@ -297,7 +307,7 @@ def new_block(start_date: str, sessions: dict[str, list[dict]] | None = None,
                 "blocks_held": held + 1,
                 "history":     history,
             }
-            for opt in ("pattern", "anchor_change_reason", "dose",
+            for opt in ("pattern", "anchor_change_reason", "dose", "explicit_work",
                         "substituted_from", "stalled_sessions",
                         "performed_instead"):
                 if s.get(opt) is not None:
@@ -334,14 +344,23 @@ def block_from_plan(plan: dict, catalog: dict, start_date: str | None = None,
     """
     plan_date = start_date or plan.get("plan_date")
     sessions: dict[str, list[dict]] = {}
-    for w in plan.get("workouts") or []:
-        key = session_key(w.get("title") or "", w.get("index") or 0)
+    workouts = plan.get("workouts") or []
+    base_keys = [session_key(w.get("title") or "", w.get("index") or 0)
+                 for w in workouts]
+    # Historic plans use the title-derived key. When titles repeat, keep
+    # every session: weekly IDs are stable through revisions; old plans
+    # without IDs fall back to their position within the plan.
+    counts = Counter(base_keys)
+    keys = [f"{key}#{w.get('session_id') or i}"
+            if counts[key] > 1 else key
+            for i, (w, key) in enumerate(zip(workouts, base_keys), 1)]
+    for w, key in zip(workouts, keys):
         slots: list[dict] = []
         for s in w.get("slots") or []:
             if s.get("prescribed_sets", 0) <= 0:
                 continue
             meta = catalog.get(s["exercise"].strip().lower()) or {}
-            if meta.get("is_warmup") or meta.get("is_cardio"):
+            if catalog_excludes_work(meta, explicit_work=explicitly_planned_work(s)):
                 continue
             entry = {
                 "exercise": s["exercise"].strip(),
@@ -366,6 +385,8 @@ def block_from_plan(plan: dict, catalog: dict, start_date: str | None = None,
                     "prescribed_sets": s.get("prescribed_sets"),
                 },
             }
+            if meta.get("is_dual_use") and explicitly_planned_work(s):
+                entry["explicit_work"] = True
             # The plan's own sub-bullet is the only channel a human has
             # for the one anchor-change reason nothing can derive.
             # ``stall_3_sessions`` comes off the e1RM stall counter and
@@ -421,9 +442,8 @@ def block_from_plan(plan: dict, catalog: dict, start_date: str | None = None,
     # confidently as an upper day and bought the 2-set budget. The plan's
     # own bullets are passed so the name has to survive them.
     block["session_types"] = {
-        session_key(w.get("title") or "", w.get("index") or 0):
-            session_type_from_title(w.get("title"), w.get("slots"))
-        for w in plan.get("workouts") or []
+        key: session_type_from_title(w.get("title"), w.get("slots"))
+        for w, key in zip(workouts, keys)
     }
     return block
 
@@ -1426,7 +1446,7 @@ def reconcile_block_with_logs(block: dict | None, rows: list[dict], db: dict,
             continue
         key = (r.get("exercise") or "").strip().lower()
         entry = db.get(key) or {}
-        if entry.get("is_warmup") or entry.get("is_cardio"):
+        if catalog_excludes_work(entry, explicit_work=r.get("set_role") == "working"):
             continue
         performed[key] = performed.get(key, 0) + 1
 
@@ -1725,6 +1745,10 @@ def derived_starting_load(exercise: str, e1rm: dict, catalog: dict,
 
     # Equipment. Same class is a fact; a listed pair is a stated
     # coefficient; anything else is ignorance and stops here.
+    if not ref_equip or not equip or "/" in ref_equip or "/" in equip:
+        return _blank("unknown_transfer", **ref_meta,
+                      note="equipment class is unknown or has multiple options; "
+                           "start at a controllable load and log the setup")
     if ref_equip == equip:
         equip_transfer, basis = 1.0, "like_for_like"
     elif (ref_equip, equip) in _EQUIP_TRANSFER:
@@ -1957,7 +1981,7 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
             continue
         key = (r.get("exercise") or "").strip().lower()
         meta = catalog.get(key)
-        if meta is None or meta.get("is_warmup") or meta.get("is_cardio"):
+        if meta is None or catalog_excludes_work(meta, explicit_work=r.get("set_role") == "working"):
             continue
         ever_logged.add(key)
         logged_by_pattern.setdefault(meta["pattern"], set()).add(meta["name"])
@@ -1977,7 +2001,7 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
     emphasis_patterns = {
         meta["pattern"] for meta in catalog.values()
         if meta.get("primary") in emphasis
-        and not meta.get("is_warmup") and not meta.get("is_cardio")}
+        and not catalog_excludes_work(meta)}
     gap_patterns = set(MAIN_PATTERNS) - active
     reachable = active | emphasis_patterns | gap_patterns
 
@@ -1988,7 +2012,7 @@ def rotation_candidates(rows: list[dict], db: dict, catalog: dict,
             continue
         if meta["pattern"] not in reachable:
             continue
-        if meta.get("is_warmup") or meta.get("is_cardio"):
+        if catalog_excludes_work(meta):
             continue
         derived = derived_starting_load(
             key, e1rm, catalog, db, ROTATION_CANDIDATE_TARGET_REPS)
@@ -2050,7 +2074,8 @@ def block_payload(person: str, rows: list[dict], db: dict, catalog: dict,
                   adherence: dict | None = None,
                   e1rm: dict | None = None, *,
                   plans: list[dict] | None = None,
-                  block_as_of: date | None = None) -> dict:
+                  block_as_of: date | None = None,
+                  weekly_revisions: list[tuple[Path, dict | None]] | None = None) -> dict:
     """The ``block`` payload: current block, boundary state, what to rotate.
 
     ``plans``, when supplied, is the oldest-first, date-filtered series
@@ -2105,6 +2130,18 @@ def block_payload(person: str, rows: list[dict], db: dict, catalog: dict,
                 f"the only plan on disk is today's ({plans[-1]['plan_date']}), "
                 f"so there is no earlier generation to differ from")
         else:
+            # Adherence splits revisions into date-specific fragments so a
+            # completed session is counted once. A block instead needs the
+            # whole authoritative prescription for the chosen revision.
+            if weekly_revisions is not None and base.get("weekly_revision"):
+                from .weekly_prescription import unambiguous_week_revisions
+                matching = next((record for _, record in unambiguous_week_revisions(weekly_revisions, as_of=today_d)
+                                 if record is not None
+                                 and record["prescription"]["as_of"] <= today_d.isoformat()
+                                 and record["revision"] == base["weekly_revision"]
+                                 and record["prescription"]["week_start"] == base.get("week_start")), None)
+                if matching is not None:
+                    base = weekly_plan_for_history(matching, db, include_prior_slots=True)
             stored = block_from_plan(base, catalog)
             source = "derived_from_plan"
 
@@ -2170,6 +2207,7 @@ def block_payload(person: str, rows: list[dict], db: dict, catalog: dict,
                 # generation's validator can tell a progressed carry-over
                 # from a re-copied one. See `block_from_plan`.
                 "dose":         s.get("dose"),
+                "explicit_work": s.get("explicit_work"),
                 "stalled_sessions": s.get("stalled_sessions"),
                 "performed_instead": s.get("performed_instead"),
                 "must_rotate":  (s.get("tag") == "rotating"

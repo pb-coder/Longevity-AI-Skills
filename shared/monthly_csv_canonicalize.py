@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from .workout_context import partial_load
 from .person_paths import ensure_monthly_dir, monthly_csv as monthly_csv_path
+from .monthly_lock import monthly_writer
 from .monthly_csv_io import _dict_to_row, _read_csv_rows, _row_to_dict, _write_csv_atomic
 from .monthly_csv_schema import DELOAD_MARKER_TEXT, TOTAL_LABEL
 from .monthly_csv_values import (
@@ -69,6 +70,7 @@ def _build_data_row(session_num: int, rd: dict, kind: str,
         "gym":         rd.get("gym") or None,
         "machine":     rd.get("machine") or None,
         "load_basis":  rd.get("load_basis") or None,
+        "set_role":    rd.get("set_role") or None,
     }
 
     if not is_strength or kind == "cardio":
@@ -81,8 +83,10 @@ def _build_data_row(session_num: int, rd: dict, kind: str,
         out["total_cal"] = _numeric_cell(rd.get("total_cal"))
         out["elevation_m"] = _numeric_cell(rd.get("elevation_m"))
         out["elapsed"] = rd.get("elapsed")
-    elif _is_isometric_hold(rd) and duration_min is not None:
-        # A hold's duration belongs to the set, not the session TOTAL.
+    elif (duration_min is not None and (_is_isometric_hold(rd)
+          or (reps in (None, 0, "") and isinstance(kg, (int, float)) and kg > 0))):
+        # A bodyweight or loaded timed hold/carry has per-set duration,
+        # not session duration. Keep it even in a strength-only session.
         out["duration"] = _format_duration_mmss(duration_min)
 
     return out
@@ -120,6 +124,7 @@ def _build_total_row(session_num: int, sess: dict, hoist: dict,
     }
 
 
+@monthly_writer(create=True)
 def canonicalize_monthly_csv(person: str, year_month: str) -> None:
     """Re-sort, recompute computed cells, rebuild TOTAL rows. Idempotent.
 
@@ -288,7 +293,11 @@ def _canonicalize_rows(raw_rows: list[list[str]], person: str, year_month: str) 
         cardio_built = [b for idx, b in enumerate(built) if kinds[idx] == "cardio"]
         _renumber_in_emit_order(strength_built, cardio_built)
 
-        if is_strength:
+        # A previously recorded TOTAL can carry imported workout metrics or
+        # user notes even if a later role correction leaves no working sets.
+        # Preserve that observation instead of silently deleting it.
+        keep_existing_total = bool(total_meta)
+        if is_strength or keep_existing_total:
             for data_row in strength_built:
                 out_rows.append(_dict_to_row(data_row))
             total_row = _build_total_row(

@@ -912,6 +912,7 @@ SINGLE_DUMBBELL_LIFTS = frozenset({
     "dumbbell row", "dumbbell goblet squat", "dumbbell pullover",
     "dumbbell hip thrust", "concentration curl", "preacher curl (dumbbell)",
     "dumbbell tricep overhead extension", "dumbbell kickback",
+    "single-dumbbell seated calf raise",
     "suitcase carry",
 })
 SINGLE_DUMBBELL_INCREMENT_KG = 2.0
